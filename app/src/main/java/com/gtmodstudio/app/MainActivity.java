@@ -191,9 +191,14 @@ public class MainActivity extends Activity {
         row.getChildAt(0).setOnClickListener(v ->
             startActivity(new Intent(this, com.gtmodstudio.app.viewer.ModelViewerActivity.class))
         );
-        row.getChildAt(2).setOnClickListener(v ->
-            openFile("image/*", 102)
-        );
+        row.getChildAt(2).setOnClickListener(v -> {
+            if (title2.equals("TEXTURE VIEWER")) {
+                startActivity(new Intent(this,
+                    com.gtmodstudio.app.TextureEditorActivity.class));
+            } else {
+                openFile("image/*", 102);
+            }
+        });
     }
 
     void addCard(LinearLayout root, String title, String desc,
