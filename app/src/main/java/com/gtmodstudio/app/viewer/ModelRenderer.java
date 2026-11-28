@@ -248,8 +248,9 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
     }
 
 
-    // Move the complete model along a world-space axis.
-    // Axis: 0 = X, 1 = Y, 2 = Z.
+    // Gizmo axes use Z-up coordinates:
+    // 0 = X (left/right), 1 = Y (front/back), 2 = Z (up/down).
+    // Internally the current renderer uses Y-up, so Y and Z are mapped.
     public synchronized boolean moveModelAxis(int axis, float amount) {
         if (model == null || !Float.isFinite(amount)) return false;
 
@@ -258,10 +259,10 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
                 modelOffsetX += amount;
                 break;
             case 1:
-                modelOffsetY += amount;
+                modelOffsetZ += amount;
                 break;
             case 2:
-                modelOffsetZ += amount;
+                modelOffsetY += amount;
                 break;
             default:
                 return false;
@@ -284,11 +285,13 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         Matrix.multiplyMM(cameraVP, 0, projection, 0, view, 0);
 
         float[] result = new float[8];
+        // Screen gizmo order: X = horizontal, Y = depth, Z = vertical.
+        // Renderer storage remains Y-up, therefore semantic Y/Z are swapped.
         float[][] points = {
             {modelOffsetX, modelOffsetY, modelOffsetZ, 1f},
             {modelOffsetX + 0.75f, modelOffsetY, modelOffsetZ, 1f},
-            {modelOffsetX, modelOffsetY + 0.75f, modelOffsetZ, 1f},
-            {modelOffsetX, modelOffsetY, modelOffsetZ + 0.75f, 1f}
+            {modelOffsetX, modelOffsetY, modelOffsetZ + 0.75f, 1f},
+            {modelOffsetX, modelOffsetY + 0.75f, modelOffsetZ, 1f}
         };
 
         for (int i = 0; i < points.length; i++) {
@@ -318,7 +321,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         return String.format(
             java.util.Locale.US,
             "Model | X: %.3f  Y: %.3f  Z: %.3f",
-            modelOffsetX, modelOffsetY, modelOffsetZ
+            modelOffsetX, modelOffsetZ, modelOffsetY
         );
     }
 

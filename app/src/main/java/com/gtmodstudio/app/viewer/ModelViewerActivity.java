@@ -205,18 +205,29 @@ public class ModelViewerActivity extends Activity {
                 float dx = x - lastX;
                 float dy = y - lastY;
 
-                if (axisLengthSquared > 1f) {
-                    float amount = (
-                        dx * axisDX + dy * axisDY
-                    ) / axisLengthSquared * 0.75f;
+                // Recalculate the projected axis as the model moves.
+                float[] current = data();
+                if (current != null) {
+                    int i = 2 + activeAxis * 2;
+                    axisDX = current[i] - current[0];
+                    axisDY = current[i + 1] - current[1];
+                    axisLengthSquared =
+                        axisDX * axisDX + axisDY * axisDY;
 
-                    if (renderer.moveModelAxis(activeAxis, amount)) {
-                        xyzReadout.setText(
-                            renderer.getModelPositionInfo()
-                        );
-                        glView.requestRender();
-            if (gizmoOverlay != null) gizmoOverlay.invalidate();
-                        invalidate();
+                    if (axisLengthSquared > 1f) {
+                        float amount = (
+                            dx * axisDX + dy * axisDY
+                        ) / axisLengthSquared * 0.75f;
+
+                        if (Float.isFinite(amount) &&
+                                Math.abs(amount) > 0.00001f &&
+                                renderer.moveModelAxis(activeAxis, amount)) {
+                            xyzReadout.setText(
+                                renderer.getModelPositionInfo()
+                            );
+                            glView.requestRender();
+                            invalidate();
+                        }
                     }
                 }
 
