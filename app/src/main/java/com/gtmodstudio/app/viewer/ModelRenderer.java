@@ -65,6 +65,9 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
     private volatile float zoom = 4f;
     private volatile float panX = 0f;
     private volatile float panY = 0f;
+    private volatile float modelOffsetX = 0f;
+    private volatile float modelOffsetY = 0f;
+    private volatile float modelOffsetZ = 0f;
     private volatile boolean orthographicView = false;
     private volatile boolean wireframe = false;
     private volatile boolean editMode = false;
@@ -127,6 +130,9 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         zoom = 4f;
         panX = 0f;
         panY = 0f;
+        modelOffsetX = 0f;
+        modelOffsetY = 0f;
+        modelOffsetZ = 0f;
         orthographicView = false;
         selectedVertex = -1;
         selectedTriangle = -1;
@@ -241,6 +247,81 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         }
     }
 
+
+    // Move the complete model along a world-space axis.
+    // Axis: 0 = X, 1 = Y, 2 = Z.
+    public synchronized boolean moveModelAxis(int axis, float amount) {
+        if (model == null || !Float.isFinite(amount)) return false;
+
+        switch (axis) {
+            case 0:
+                modelOffsetX += amount;
+                break;
+            case 1:
+                modelOffsetY += amount;
+                break;
+            case 2:
+                modelOffsetZ += amount;
+                break;
+            default:
+                return false;
+        }
+        return true;
+    }
+
+    // Return the model to its original pivot without changing its mesh.
+
+    // Screen coordinates for the world-space XYZ gizmo:
+    // centerX, centerY, XendX, XendY, YendX, YendY, ZendX, ZendY.
+    public synchronized float[] getGizmoScreenData() {
+        if (model == null || viewportWidth <= 0 || viewportHeight <= 0) {
+            return null;
+        }
+
+        updateMatrices();
+
+        float[] cameraVP = new float[16];
+        Matrix.multiplyMM(cameraVP, 0, projection, 0, view, 0);
+
+        float[] result = new float[8];
+        float[][] points = {
+            {modelOffsetX, modelOffsetY, modelOffsetZ, 1f},
+            {modelOffsetX + 0.75f, modelOffsetY, modelOffsetZ, 1f},
+            {modelOffsetX, modelOffsetY + 0.75f, modelOffsetZ, 1f},
+            {modelOffsetX, modelOffsetY, modelOffsetZ + 0.75f, 1f}
+        };
+
+        for (int i = 0; i < points.length; i++) {
+            float[] clip = new float[4];
+            Matrix.multiplyMV(clip, 0, cameraVP, 0, points[i], 0);
+
+            if (clip[3] <= 0.001f) return null;
+
+            float nx = clip[0] / clip[3];
+            float ny = clip[1] / clip[3];
+
+            result[i * 2] = (nx + 1f) * 0.5f * viewportWidth;
+            result[i * 2 + 1] =
+                (1f - ny) * 0.5f * viewportHeight;
+        }
+
+        return result;
+    }
+
+    public synchronized void resetModelOrigin() {
+        modelOffsetX = 0f;
+        modelOffsetY = 0f;
+        modelOffsetZ = 0f;
+    }
+
+    public synchronized String getModelPositionInfo() {
+        return String.format(
+            java.util.Locale.US,
+            "Model | X: %.3f  Y: %.3f  Z: %.3f",
+            modelOffsetX, modelOffsetY, modelOffsetZ
+        );
+    }
+
     private void updateMatrices() {
         updateProjection();
         Matrix.setLookAtM(
@@ -252,6 +333,8 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         Matrix.translateM(view, 0, -panX, -panY, 0f);
 
         Matrix.setIdentityM(modelMatrix, 0);
+        Matrix.translateM(modelMatrix, 0,
+            modelOffsetX, modelOffsetY, modelOffsetZ);
         Matrix.rotateM(modelMatrix, 0, rotationX, 1f, 0f, 0f);
         Matrix.rotateM(modelMatrix, 0, rotationY, 0f, 1f, 0f);
 

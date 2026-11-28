@@ -5,6 +5,9 @@ import android.os.Bundle;
 import android.content.Intent;
 import android.net.Uri;
 import android.graphics.Color;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -38,11 +41,13 @@ public class ModelViewerActivity extends Activity {
     private boolean wireframe = false;
     private int displayMode = 1;
     private boolean editMode = false;
+    private int selectionMode = 0; // 0 SELECT, 1 VERTEX, 2 POLYGON
     private float lastPinchDistance = 0f;
     private float lastPinchMidX = 0f;
     private float lastPinchMidY = 0f;
     private TextView hint;
     private TextView xyzReadout;
+    private GizmoOverlay gizmoOverlay;
     private boolean vertexDragUndoSaved = false;
     private boolean triangleDragUndoSaved = false;
     private boolean vertexDragActive = false;
@@ -77,6 +82,159 @@ public class ModelViewerActivity extends Activity {
         return b;
     }
 
+
+    private class GizmoOverlay extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int activeAxis = -1;
+        private float lastX, lastY;
+        private float axisDX, axisDY;
+        private float axisLengthSquared;
+
+        GizmoOverlay() {
+            super(ModelViewerActivity.this);
+            setWillNotDraw(false);
+        }
+
+        private float[] data() {
+            return renderer == null ? null : renderer.getGizmoScreenData();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+
+            float[] d = data();
+            if (d == null) return;
+
+            drawAxis(canvas, d[0], d[1], d[2], d[3],
+                Color.rgb(255, 65, 65), "X");
+            drawAxis(canvas, d[0], d[1], d[4], d[5],
+                Color.rgb(0, 230, 120), "Y");
+            drawAxis(canvas, d[0], d[1], d[6], d[7],
+                Color.rgb(55, 135, 255), "Z");
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.WHITE);
+            canvas.drawCircle(d[0], d[1], dp(5), paint);
+        }
+
+        private void drawAxis(Canvas canvas, float sx, float sy,
+                              float ex, float ey, int color, String label) {
+            paint.setColor(color);
+            paint.setStrokeWidth(dp(4));
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStyle(Paint.Style.STROKE);
+            canvas.drawLine(sx, sy, ex, ey, paint);
+
+            float angle = (float)Math.atan2(ey - sy, ex - sx);
+            float head = dp(10);
+            Path arrow = new Path();
+            arrow.moveTo(ex, ey);
+            arrow.lineTo(
+                ex - head * (float)Math.cos(angle - 0.5f),
+                ey - head * (float)Math.sin(angle - 0.5f)
+            );
+            arrow.moveTo(ex, ey);
+            arrow.lineTo(
+                ex - head * (float)Math.cos(angle + 0.5f),
+                ey - head * (float)Math.sin(angle + 0.5f)
+            );
+            canvas.drawPath(arrow, paint);
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setTextSize(dp(13));
+            paint.setFakeBoldText(true);
+            canvas.drawText(label, ex + dp(5), ey - dp(4), paint);
+            paint.setFakeBoldText(false);
+        }
+
+        private float distanceToSegment(float px, float py,
+                                        float ax, float ay,
+                                        float bx, float by) {
+            float dx = bx - ax;
+            float dy = by - ay;
+            float length = dx * dx + dy * dy;
+            if (length <= 0.001f) {
+                return (float)Math.hypot(px - ax, py - ay);
+            }
+            float t = ((px - ax) * dx + (py - ay) * dy) / length;
+            t = Math.max(0f, Math.min(1f, t));
+            return (float)Math.hypot(
+                px - (ax + t * dx),
+                py - (ay + t * dy)
+            );
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            float x = event.getX();
+            float y = event.getY();
+
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                float[] d = data();
+                if (d == null) return false;
+
+                float best = dp(25);
+                int chosen = -1;
+                for (int axis = 0; axis < 3; axis++) {
+                    int i = 2 + axis * 2;
+                    float distance = distanceToSegment(
+                        x, y, d[0], d[1], d[i], d[i + 1]
+                    );
+                    if (distance < best) {
+                        best = distance;
+                        chosen = axis;
+                    }
+                }
+
+                if (chosen < 0) return false;
+
+                activeAxis = chosen;
+                int i = 2 + chosen * 2;
+                axisDX = d[i] - d[0];
+                axisDY = d[i + 1] - d[1];
+                axisLengthSquared =
+                    axisDX * axisDX + axisDY * axisDY;
+                lastX = x;
+                lastY = y;
+                return true;
+            }
+
+            if (event.getActionMasked() == MotionEvent.ACTION_MOVE &&
+                    activeAxis >= 0) {
+                float dx = x - lastX;
+                float dy = y - lastY;
+
+                if (axisLengthSquared > 1f) {
+                    float amount = (
+                        dx * axisDX + dy * axisDY
+                    ) / axisLengthSquared * 0.75f;
+
+                    if (renderer.moveModelAxis(activeAxis, amount)) {
+                        xyzReadout.setText(
+                            renderer.getModelPositionInfo()
+                        );
+                        glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
+                        invalidate();
+                    }
+                }
+
+                lastX = x;
+                lastY = y;
+                return true;
+            }
+
+            if (event.getActionMasked() == MotionEvent.ACTION_UP ||
+                    event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                activeAxis = -1;
+                return true;
+            }
+
+            return activeAxis >= 0;
+        }
+    }
+
     private void buildUI() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -106,6 +264,19 @@ public class ModelViewerActivity extends Activity {
         );
         viewerFrame.addView(glView, glParams);
 
+        gizmoOverlay = new GizmoOverlay();
+        viewerFrame.addView(gizmoOverlay, glParams);
+
+        Button toolsShow = button("TOOLS");
+        toolsShow.setTextSize(10);
+        toolsShow.setVisibility(View.GONE);
+        FrameLayout.LayoutParams toolsShowParams =
+            new FrameLayout.LayoutParams(
+                -2, dp(42), Gravity.TOP | Gravity.LEFT
+            );
+        toolsShowParams.setMargins(dp(6), dp(6), 0, 0);
+        viewerFrame.addView(toolsShow, toolsShowParams);
+
         xyzReadout = text("X: --  Y: --  Z: --", 11, Color.WHITE);
         xyzReadout.setGravity(Gravity.CENTER);
         xyzReadout.setPadding(dp(10), dp(6), dp(10), dp(6));
@@ -131,24 +302,49 @@ public class ModelViewerActivity extends Activity {
         toolbar.setPadding(dp(3), dp(5), dp(3), dp(5));
 
         TextView meshLabel = text("MESH", 10, green);
+
+        final float[] menuStartX = {0f};
+        meshLabel.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                menuStartX[0] = event.getX();
+                return true;
+            }
+            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                float dx = event.getX() - menuStartX[0];
+                if (dx < -dp(40)) {
+                    toolsScroll.setVisibility(View.GONE);
+                    toolsShow.setVisibility(View.VISIBLE);
+                }
+                return true;
+            }
+            return true;
+        });
+
+        toolsShow.setOnClickListener(v -> {
+            toolsScroll.setVisibility(View.VISIBLE);
+            toolsShow.setVisibility(View.GONE);
+        });
         toolbar.addView(meshLabel, new LinearLayout.LayoutParams(-1, dp(27)));
 
         addToolButton(toolbar, "SELECT", () -> {
+            selectionMode = 0;
             editMode = true;
             renderer.setEditMode(true);
-            hint.setText("Tap a vertex or polygon to select it");
+            hint.setText("SELECT • Choose a vertex or polygon without moving it");
         });
 
         addToolButton(toolbar, "VERTEX", () -> {
+            selectionMode = 1;
             editMode = true;
             renderer.setEditMode(true);
-            hint.setText("Vertex edit mode • Tap a green point");
+            hint.setText("VERTEX • Select and move vertices");
         });
 
         addToolButton(toolbar, "POLYGON", () -> {
+            selectionMode = 2;
             editMode = true;
             renderer.setEditMode(true);
-            hint.setText("Polygon edit mode • Tap a triangle");
+            hint.setText("POLYGON • Select and move polygons");
         });
 
         addToolButton(toolbar, "EXTRUDE", this::runExtrude);
@@ -158,6 +354,7 @@ public class ModelViewerActivity extends Activity {
                 hint.setText("Selected polygon deleted");
                 updateXYZ();
                 glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
             } else {
                 Toast.makeText(this, "Select a polygon first.",
                     Toast.LENGTH_SHORT).show();
@@ -185,6 +382,39 @@ public class ModelViewerActivity extends Activity {
             -1, 0, 1
         ));
 
+        LinearLayout bottomPanel = new LinearLayout(this);
+        bottomPanel.setOrientation(LinearLayout.VERTICAL);
+        bottomPanel.setBackgroundColor(bg);
+
+        Button bottomShow = button("SHOW CONTROLS");
+        bottomShow.setTextSize(11);
+        bottomShow.setVisibility(View.GONE);
+
+        TextView bottomHandle = text(
+            "SWIPE DOWN  •  HIDE CONTROLS",
+            10, green
+        );
+        bottomHandle.setBackgroundColor(Color.rgb(17, 27, 37));
+        bottomPanel.addView(bottomHandle,
+            new LinearLayout.LayoutParams(-1, dp(25)));
+
+        final float[] bottomStartY = {0f};
+        bottomHandle.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                bottomStartY[0] = event.getY();
+                return true;
+            }
+            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                float dy = event.getY() - bottomStartY[0];
+                if (dy > dp(35)) {
+                    bottomPanel.setVisibility(View.GONE);
+                    bottomShow.setVisibility(View.VISIBLE);
+                }
+                return true;
+            }
+            return true;
+        });
+
         LinearLayout controls = new LinearLayout(this);
         controls.setGravity(Gravity.CENTER);
         controls.setOrientation(LinearLayout.HORIZONTAL);
@@ -206,17 +436,32 @@ public class ModelViewerActivity extends Activity {
             renderer.setDisplayMode(displayMode);
             mode.setText(displayLabels[displayMode]);
             glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
         });
 
         Button edit = button("EDIT VERTEX");
         edit.setOnClickListener(v -> {
             editMode = !editMode;
+            selectionMode = editMode ? 1 : 0;
             renderer.setEditMode(editMode);
             edit.setText(editMode ? "VIEW MODE" : "EDIT VERTEX");
             hint.setText(editMode
-                ? "Tap a green point to select a vertex"
+                ? "VERTEX • Select and move vertices"
                 : "Drag to rotate  •  Pinch to zoom");
             glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
+        });
+
+
+        Button resetOrigin = button("RESET 0");
+        resetOrigin.setTextSize(11);
+        resetOrigin.setOnClickListener(v -> {
+            renderer.resetModelOrigin();
+            xyzReadout.setText(renderer.getModelPositionInfo());
+            hint.setText("Model position reset to origin (0, 0, 0)");
+            glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
+            gizmoOverlay.invalidate();
         });
 
         controls.addView(open, new LinearLayout.LayoutParams(
@@ -231,7 +476,11 @@ public class ModelViewerActivity extends Activity {
             0, dp(55), 1
         ));
 
-        root.addView(controls);
+        controls.addView(resetOrigin, new LinearLayout.LayoutParams(
+            0, dp(55), 1
+        ));
+
+        bottomPanel.addView(controls);
 
         LinearLayout viewRow1 = new LinearLayout(this);
         viewRow1.setGravity(Gravity.CENTER);
@@ -241,7 +490,7 @@ public class ModelViewerActivity extends Activity {
         addViewButton(viewRow1, "BACK");
         addViewButton(viewRow1, "LEFT");
 
-        root.addView(viewRow1, new LinearLayout.LayoutParams(
+        bottomPanel.addView(viewRow1, new LinearLayout.LayoutParams(
             -1, dp(46)
         ));
 
@@ -253,7 +502,7 @@ public class ModelViewerActivity extends Activity {
         addViewButton(viewRow2, "TOP");
         addViewButton(viewRow2, "BOTTOM");
 
-        root.addView(viewRow2, new LinearLayout.LayoutParams(
+        bottomPanel.addView(viewRow2, new LinearLayout.LayoutParams(
             -1, dp(46)
         ));
 
@@ -265,11 +514,12 @@ public class ModelViewerActivity extends Activity {
             renderer.setFreeView();
             hint.setText("Free view • Drag to rotate • Pinch to zoom");
             glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
         });
         freeRow.addView(freeView, new LinearLayout.LayoutParams(
             -1, dp(42)
         ));
-        root.addView(freeRow);
+        bottomPanel.addView(freeRow);
 
         LinearLayout editRow = new LinearLayout(this);
         editRow.setGravity(Gravity.CENTER);
@@ -289,6 +539,7 @@ public class ModelViewerActivity extends Activity {
                 hint.setText("Vertex deleted");
                 updateXYZ();
                 glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
             } else {
                 Toast.makeText(this,
                     "Select a vertex first. The last face cannot be deleted.",
@@ -310,6 +561,7 @@ public class ModelViewerActivity extends Activity {
                 hint.setText("Triangle deleted");
                 updateXYZ();
                 glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
             } else {
                 Toast.makeText(this,
                     "Select a triangle first. The last face cannot be deleted.",
@@ -324,6 +576,7 @@ public class ModelViewerActivity extends Activity {
                 hint.setText("Last edit restored");
                 updateXYZ();
                 glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
             } else {
                 Toast.makeText(this,
                     "Nothing to undo.",
@@ -338,7 +591,7 @@ public class ModelViewerActivity extends Activity {
         editRow.addView(undoEdit,
             new LinearLayout.LayoutParams(0, dp(46), 1));
 
-        root.addView(editRow, new LinearLayout.LayoutParams(
+        bottomPanel.addView(editRow, new LinearLayout.LayoutParams(
             -1, dp(46)
         ));
 
@@ -347,8 +600,21 @@ public class ModelViewerActivity extends Activity {
             11, gray
         );
 
-        root.addView(hint, new LinearLayout.LayoutParams(
+        bottomPanel.addView(hint, new LinearLayout.LayoutParams(
             -1, dp(38)
+        ));
+
+
+        root.addView(bottomPanel, new LinearLayout.LayoutParams(
+            -1, -2
+        ));
+
+        bottomShow.setOnClickListener(v -> {
+            bottomPanel.setVisibility(View.VISIBLE);
+            bottomShow.setVisibility(View.GONE);
+        });
+        root.addView(bottomShow, new LinearLayout.LayoutParams(
+            -1, dp(42)
         ));
 
         setContentView(root);
@@ -367,38 +633,49 @@ public class ModelViewerActivity extends Activity {
                 triangleDragActive = false;
 
                 if (editMode) {
-                    int selected = renderer.pickVertex(lastX, lastY);
+                    if (selectionMode == 0) {
+                        int selected = renderer.pickVertex(lastX, lastY);
 
-                    if (selected >= 0) {
-                        vertexDragActive = true;
-                        hint.setText(
-                            renderer.getSelectedElementInfo()
-                            + " • Drag to move selected vertices"
-                        );
-                    } else if (selected == -2) {
-                        hint.setText("Vertex selection cancelled");
-                    } else {
+                        if (selected >= 0 || selected == -2) {
+                            hint.setText(renderer.getSelectedElementInfo());
+                        } else {
+                            int triangle = renderer.pickTriangle(lastX, lastY);
+                            hint.setText(triangle >= -1
+                                ? renderer.getSelectedElementInfo()
+                                : "No element selected");
+                        }
+
+                    } else if (selectionMode == 1) {
+                        int selected = renderer.pickVertex(lastX, lastY);
+
+                        if (selected >= 0) {
+                            vertexDragActive = true;
+                            hint.setText(renderer.getSelectedElementInfo()
+                                + " • Drag to move selected vertices");
+                        } else if (selected == -2) {
+                            hint.setText("Vertex selection cancelled");
+                        } else {
+                            hint.setText("No vertex found");
+                        }
+
+                    } else if (selectionMode == 2) {
                         int triangle = renderer.pickTriangle(lastX, lastY);
 
                         if (triangle >= 0) {
                             triangleDragActive = true;
-                            hint.setText(
-                                renderer.getSelectedElementInfo()
-                                + " • Drag to move selected faces"
-                            );
+                            hint.setText(renderer.getSelectedElementInfo()
+                                + " • Drag to move selected polygons");
                         } else if (triangle == -2) {
                             hint.setText("Polygon selection cancelled");
                         } else {
-                            hint.setText(
-                                "No selection • Drag to rotate"
-                            );
+                            hint.setText("No polygon found");
                         }
                     }
 
                     updateXYZ();
                     glView.requestRender();
+                    if (gizmoOverlay != null) gizmoOverlay.invalidate();
                 }
-
                 return true;
             }
 
@@ -442,7 +719,9 @@ public class ModelViewerActivity extends Activity {
                     float dx = x - lastX;
                     float dy = y - lastY;
 
-                    if (editMode && vertexDragActive) {
+                    if (editMode && selectionMode == 0) {
+                        // SELECT mode: selection only, no geometry or camera movement.
+                    } else if (editMode && selectionMode == 1 && vertexDragActive) {
                         if (!vertexDragUndoSaved &&
                                 (Math.abs(dx) > 0.5f || Math.abs(dy) > 0.5f)) {
                             renderer.saveUndoState();
@@ -450,7 +729,7 @@ public class ModelViewerActivity extends Activity {
                         }
 
                         renderer.moveSelectedVertexScreen(dx, dy);
-                    } else if (editMode && triangleDragActive) {
+                    } else if (editMode && selectionMode == 2 && triangleDragActive) {
                         if (!triangleDragUndoSaved &&
                                 (Math.abs(dx) > 0.5f || Math.abs(dy) > 0.5f)) {
                             renderer.saveUndoState();
@@ -472,6 +751,7 @@ public class ModelViewerActivity extends Activity {
                 }
 
                 glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
                 return true;
             }
 
@@ -537,6 +817,7 @@ public class ModelViewerActivity extends Activity {
                     hint.setText(names[which] + " created");
                     updateXYZ();
                     glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
                 } else {
                     Toast.makeText(this, "Cannot create primitive.",
                         Toast.LENGTH_SHORT).show();
@@ -551,6 +832,7 @@ public class ModelViewerActivity extends Activity {
             hint.setText("Face created from selected vertices");
             updateXYZ();
             glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
         } else {
             Toast.makeText(this,
                 "Select at least 3 vertices first.",
@@ -563,6 +845,7 @@ public class ModelViewerActivity extends Activity {
             hint.setText("Polygon extruded");
             updateXYZ();
             glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
         } else {
             Toast.makeText(this,
                 "Select a polygon first using EDIT mode.",
@@ -575,6 +858,7 @@ public class ModelViewerActivity extends Activity {
             hint.setText("Polygon bevel applied");
             updateXYZ();
             glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
         } else {
             Toast.makeText(this,
                 "Select a polygon first using EDIT mode.",
@@ -594,6 +878,7 @@ public class ModelViewerActivity extends Activity {
         b.setOnClickListener(v -> {
             renderer.setView(viewName);
             glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
         });
 
         parent.addView(b, new LinearLayout.LayoutParams(
@@ -707,6 +992,7 @@ public class ModelViewerActivity extends Activity {
 
                 runOnUiThread(() -> {
                     glView.requestRender();
+            if (gizmoOverlay != null) gizmoOverlay.invalidate();
 
                     fileName.setText(
                         name + "  •  " + model.vertexCount + " vertices"
