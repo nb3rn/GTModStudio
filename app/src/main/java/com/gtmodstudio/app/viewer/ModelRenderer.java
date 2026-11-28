@@ -7,6 +7,7 @@ import android.opengl.Matrix;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.util.ArrayDeque;
 
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
@@ -31,6 +32,19 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             this.source = source;
         }
     }
+
+    private static final class MeshSnapshot {
+        final float[] vertices;
+        final int[] indices;
+
+        MeshSnapshot(float[] vertices, int[] indices) {
+            this.vertices = vertices.clone();
+            this.indices = indices.clone();
+        }
+    }
+
+    private final ArrayDeque<MeshSnapshot> undoStack =
+        new ArrayDeque<>();
 
     private int program;
     private int positionHandle, normalHandle;
@@ -60,7 +74,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         "void main() {" +
         "vNormal = aNormal;" +
         "gl_Position = uMVP * vec4(aPosition, 1.0);" +
-        "gl_PointSize = 12.0;" +
+        "gl_PointSize = 18.0;" +
         "}";
 
     private final String fragmentShader =
@@ -98,6 +112,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         rotationY = 25f;
         zoom = 4f;
         selectedVertex = -1;
+        undoStack.clear();
     }
 
     private FloatBuffer createBuffer(float[] data) {
@@ -266,8 +281,9 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             );
         }
 
-        // Display editable source vertices.
+        // Display editable source vertices above the model surface.
         if (editMode && points != null) {
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST);
             GLES20.glDisableVertexAttribArray(normalHandle);
             GLES20.glVertexAttrib3f(normalHandle, 0f, 0f, 1f);
 
@@ -306,12 +322,136 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
             points.position(0);
             GLES20.glEnableVertexAttribArray(normalHandle);
+            GLES20.glEnable(GLES20.GL_DEPTH_TEST);
         }
 
         GLES20.glDisableVertexAttribArray(positionHandle);
         GLES20.glDisableVertexAttribArray(normalHandle);
     }
 
+
+    public synchronized void saveUndoState() {
+        if (model == null || editableVertices == null) return;
+
+        undoStack.push(new MeshSnapshot(
+            editableVertices,
+            model.triangleIndices
+        ));
+
+        while (undoStack.size() > 20) {
+            undoStack.removeLast();
+        }
+    }
+
+    private void installMesh(float[] source, int[] indices) {
+        ObjModel updated = ObjModel.fromMesh(source, indices, model);
+
+        MeshBuffers buffers = new MeshBuffers(
+            updated,
+            createBuffer(updated.vertices),
+            createBuffer(updated.normals),
+            createBuffer(source)
+        );
+
+        model = updated;
+        editableVertices = source.clone();
+        meshBuffers = buffers;
+    }
+
+    public synchronized boolean deleteSelectedVertex() {
+        ObjModel current = model;
+        float[] source = editableVertices;
+        int selected = selectedVertex;
+
+        if (current == null || source == null ||
+                selected < 0 || selected >= current.sourceVertexCount) {
+            return false;
+        }
+
+        int[] oldIndices = current.triangleIndices;
+        int keptCount = 0;
+
+        for (int i = 0; i < oldIndices.length; i += 3) {
+            if (oldIndices[i] != selected &&
+                    oldIndices[i + 1] != selected &&
+                    oldIndices[i + 2] != selected) {
+                keptCount += 3;
+            }
+        }
+
+        if (keptCount == 0) return false;
+
+        int[] remap = new int[current.sourceVertexCount];
+        java.util.Arrays.fill(remap, -1);
+
+        boolean[] used = new boolean[current.sourceVertexCount];
+
+        for (int i = 0; i < oldIndices.length; i += 3) {
+            int a = oldIndices[i];
+            int b = oldIndices[i + 1];
+            int c = oldIndices[i + 2];
+
+            if (a == selected || b == selected || c == selected) {
+                continue;
+            }
+
+            used[a] = true;
+            used[b] = true;
+            used[c] = true;
+        }
+
+        int newVertexCount = 0;
+        for (int i = 0; i < used.length; i++) {
+            if (used[i]) remap[i] = newVertexCount++;
+        }
+
+        float[] newVertices = new float[newVertexCount * 3];
+
+        for (int i = 0; i < used.length; i++) {
+            if (!used[i]) continue;
+
+            System.arraycopy(
+                source, i * 3,
+                newVertices, remap[i] * 3,
+                3
+            );
+        }
+
+        int[] newIndices = new int[keptCount];
+        int out = 0;
+
+        for (int i = 0; i < oldIndices.length; i += 3) {
+            int a = oldIndices[i];
+            int b = oldIndices[i + 1];
+            int c = oldIndices[i + 2];
+
+            if (a == selected || b == selected || c == selected) {
+                continue;
+            }
+
+            newIndices[out++] = remap[a];
+            newIndices[out++] = remap[b];
+            newIndices[out++] = remap[c];
+        }
+
+        saveUndoState();
+        installMesh(newVertices, newIndices);
+        selectedVertex = -1;
+        return true;
+    }
+
+    public synchronized boolean undoLastEdit() {
+        if (undoStack.isEmpty() || model == null) return false;
+
+        MeshSnapshot snapshot = undoStack.pop();
+        installMesh(snapshot.vertices, snapshot.indices);
+        selectedVertex = -1;
+        return true;
+    }
+
+    public synchronized boolean canUndo() {
+        return !undoStack.isEmpty();
+    }
 
     public synchronized boolean moveSelectedVertex(
             float dx, float dy, float dz) {
@@ -390,6 +530,45 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         return true;
     }
 
+    public synchronized boolean moveSelectedVertexScreen(
+            float dxPixels, float dyPixels) {
+
+        if (selectedVertex < 0 || viewportHeight <= 0) {
+            return false;
+        }
+
+        float worldPerPixel =
+            (2f * zoom * 0.41421356f) / viewportHeight;
+
+        float[] modelMatrix = new float[16];
+        float[] inverseModel = new float[16];
+        float[] screenDelta = new float[4];
+        float[] modelDelta = new float[4];
+
+        Matrix.setIdentityM(modelMatrix, 0);
+        Matrix.rotateM(modelMatrix, 0, rotationX, 1f, 0f, 0f);
+        Matrix.rotateM(modelMatrix, 0, rotationY, 0f, 1f, 0f);
+
+        if (!Matrix.invertM(inverseModel, 0, modelMatrix, 0)) {
+            return false;
+        }
+
+        screenDelta[0] = dxPixels * worldPerPixel;
+        screenDelta[1] = -dyPixels * worldPerPixel;
+        screenDelta[2] = 0f;
+        screenDelta[3] = 0f;
+
+        Matrix.multiplyMV(
+            modelDelta, 0, inverseModel, 0, screenDelta, 0
+        );
+
+        return moveSelectedVertex(
+            modelDelta[0],
+            modelDelta[1],
+            modelDelta[2]
+        );
+    }
+
     public void rotate(float dx, float dy) {
         rotationY += dx * 0.5f;
         rotationX = Math.max(
@@ -408,6 +587,37 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
     public void setEditMode(boolean enabled) {
         editMode = enabled;
         selectedVertex = -1;
+    }
+
+    public void setView(String view) {
+        if (view == null) return;
+
+        switch (view.toUpperCase(java.util.Locale.ROOT)) {
+            case "FRONT":
+                rotationX = 0f;
+                rotationY = 0f;
+                break;
+            case "BACK":
+                rotationX = 0f;
+                rotationY = 180f;
+                break;
+            case "LEFT":
+                rotationX = 0f;
+                rotationY = 90f;
+                break;
+            case "RIGHT":
+                rotationX = 0f;
+                rotationY = -90f;
+                break;
+            case "TOP":
+                rotationX = 89f;
+                rotationY = 0f;
+                break;
+            case "BOTTOM":
+                rotationX = -89f;
+                rotationY = 0f;
+                break;
+        }
     }
 
     public boolean isEditMode() {

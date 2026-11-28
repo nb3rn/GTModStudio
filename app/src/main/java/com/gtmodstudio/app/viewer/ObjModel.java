@@ -49,6 +49,77 @@ public class ObjModel {
         this.scale = scale;
     }
 
+    public static ObjModel fromMesh(
+            float[] sourceVertices,
+            int[] triangleIndices,
+            ObjModel template) {
+
+        if (sourceVertices == null || triangleIndices == null ||
+                template == null || triangleIndices.length == 0 ||
+                triangleIndices.length % 3 != 0) {
+            throw new IllegalArgumentException("Invalid editable mesh.");
+        }
+
+        float[] expanded = new float[triangleIndices.length * 3];
+
+        for (int i = 0; i < triangleIndices.length; i++) {
+            int source = triangleIndices[i] * 3;
+            int target = i * 3;
+
+            if (source < 0 || source + 2 >= sourceVertices.length) {
+                throw new IllegalArgumentException("Invalid mesh index.");
+            }
+
+            expanded[target] = sourceVertices[source];
+            expanded[target + 1] = sourceVertices[source + 1];
+            expanded[target + 2] = sourceVertices[source + 2];
+        }
+
+        float[] generatedNormals = new float[expanded.length];
+
+        for (int i = 0; i < expanded.length; i += 9) {
+            float ax = expanded[i + 3] - expanded[i];
+            float ay = expanded[i + 4] - expanded[i + 1];
+            float az = expanded[i + 5] - expanded[i + 2];
+
+            float bx = expanded[i + 6] - expanded[i];
+            float by = expanded[i + 7] - expanded[i + 1];
+            float bz = expanded[i + 8] - expanded[i + 2];
+
+            float nx = ay * bz - az * by;
+            float ny = az * bx - ax * bz;
+            float nz = ax * by - ay * bx;
+
+            float length = (float)Math.sqrt(
+                nx * nx + ny * ny + nz * nz
+            );
+
+            if (length > 0f) {
+                nx /= length;
+                ny /= length;
+                nz /= length;
+            }
+
+            for (int j = 0; j < 3; j++) {
+                int offset = i + j * 3;
+                generatedNormals[offset] = nx;
+                generatedNormals[offset + 1] = ny;
+                generatedNormals[offset + 2] = nz;
+            }
+        }
+
+        return new ObjModel(
+            expanded,
+            generatedNormals,
+            sourceVertices.clone(),
+            triangleIndices.clone(),
+            template.centerX,
+            template.centerY,
+            template.centerZ,
+            template.scale
+        );
+    }
+
     public static ObjModel load(InputStream input) throws IOException {
 
         List<float[]> positions = new ArrayList<>();

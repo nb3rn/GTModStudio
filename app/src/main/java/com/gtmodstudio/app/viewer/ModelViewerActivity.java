@@ -37,6 +37,7 @@ public class ModelViewerActivity extends Activity {
     private boolean editMode = false;
     private float lastPinchDistance = 0f;
     private TextView hint;
+    private boolean vertexDragUndoSaved = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -134,28 +135,74 @@ public class ModelViewerActivity extends Activity {
 
         root.addView(controls);
 
-        LinearLayout moveRow1 = new LinearLayout(this);
-        moveRow1.setGravity(Gravity.CENTER);
-        moveRow1.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout viewRow1 = new LinearLayout(this);
+        viewRow1.setGravity(Gravity.CENTER);
+        viewRow1.setOrientation(LinearLayout.HORIZONTAL);
 
-        addMoveButton(moveRow1, "X-", -1f, 0f, 0f);
-        addMoveButton(moveRow1, "X+", 1f, 0f, 0f);
-        addMoveButton(moveRow1, "Y-", 0f, -1f, 0f);
+        addViewButton(viewRow1, "FRONT");
+        addViewButton(viewRow1, "BACK");
+        addViewButton(viewRow1, "LEFT");
 
-        root.addView(moveRow1, new LinearLayout.LayoutParams(
-            -1, dp(48)
+        root.addView(viewRow1, new LinearLayout.LayoutParams(
+            -1, dp(46)
         ));
 
-        LinearLayout moveRow2 = new LinearLayout(this);
-        moveRow2.setGravity(Gravity.CENTER);
-        moveRow2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout viewRow2 = new LinearLayout(this);
+        viewRow2.setGravity(Gravity.CENTER);
+        viewRow2.setOrientation(LinearLayout.HORIZONTAL);
 
-        addMoveButton(moveRow2, "Y+", 0f, 1f, 0f);
-        addMoveButton(moveRow2, "Z-", 0f, 0f, -1f);
-        addMoveButton(moveRow2, "Z+", 0f, 0f, 1f);
+        addViewButton(viewRow2, "RIGHT");
+        addViewButton(viewRow2, "TOP");
+        addViewButton(viewRow2, "BOTTOM");
 
-        root.addView(moveRow2, new LinearLayout.LayoutParams(
-            -1, dp(48)
+        root.addView(viewRow2, new LinearLayout.LayoutParams(
+            -1, dp(46)
+        ));
+
+        LinearLayout editRow = new LinearLayout(this);
+        editRow.setGravity(Gravity.CENTER);
+        editRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button deleteVertex = button("DELETE VERTEX");
+        deleteVertex.setTextSize(11);
+        deleteVertex.setOnClickListener(v -> {
+            if (!editMode) {
+                Toast.makeText(this,
+                    "Enable EDIT VERTEX first.",
+                    Toast.LENGTH_SHORT).show();
+                return;
+            }
+
+            if (renderer.deleteSelectedVertex()) {
+                hint.setText("Vertex deleted");
+                glView.requestRender();
+            } else {
+                Toast.makeText(this,
+                    "Select a vertex first. The last face cannot be deleted.",
+                    Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        Button undoEdit = button("UNDO");
+        undoEdit.setTextSize(11);
+        undoEdit.setOnClickListener(v -> {
+            if (renderer.undoLastEdit()) {
+                hint.setText("Last edit restored");
+                glView.requestRender();
+            } else {
+                Toast.makeText(this,
+                    "Nothing to undo.",
+                    Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        editRow.addView(deleteVertex,
+            new LinearLayout.LayoutParams(0, dp(46), 1));
+        editRow.addView(undoEdit,
+            new LinearLayout.LayoutParams(0, dp(46), 1));
+
+        root.addView(editRow, new LinearLayout.LayoutParams(
+            -1, dp(46)
         ));
 
         hint = text(
@@ -177,22 +224,21 @@ public class ModelViewerActivity extends Activity {
             if (action == MotionEvent.ACTION_DOWN) {
                 lastX = event.getX();
                 lastY = event.getY();
+                vertexDragUndoSaved = false;
 
                 if (editMode) {
-                    int selected = renderer.pickVertex(
-                        event.getX(), event.getY()
-                    );
-
-                    glView.requestRender();
+                    int selected = renderer.pickVertex(lastX, lastY);
 
                     if (selected >= 0) {
                         hint.setText(
-                            "Selected vertex: " + (selected + 1)
-                            + "  •  Use X/Y/Z to move"
+                            "Vertex " + (selected + 1)
+                            + " selected • Drag to move"
                         );
                     } else {
-                        hint.setText("No vertex selected");
+                        hint.setText("No vertex selected • Drag to rotate");
                     }
+
+                    glView.requestRender();
                 }
 
                 return true;
@@ -219,12 +265,23 @@ public class ModelViewerActivity extends Activity {
                     }
 
                     lastPinchDistance = distance;
-
-                } else if (!editMode) {
+                } else {
                     float x = event.getX();
                     float y = event.getY();
+                    float dx = x - lastX;
+                    float dy = y - lastY;
 
-                    renderer.rotate(x - lastX, y - lastY);
+                    if (editMode && renderer.getSelectedVertex() >= 0) {
+                        if (!vertexDragUndoSaved &&
+                                (Math.abs(dx) > 0.5f || Math.abs(dy) > 0.5f)) {
+                            renderer.saveUndoState();
+                            vertexDragUndoSaved = true;
+                        }
+
+                        renderer.moveSelectedVertexScreen(dx, dy);
+                    } else {
+                        renderer.rotate(dx, dy);
+                    }
 
                     lastX = x;
                     lastY = y;
@@ -238,48 +295,24 @@ public class ModelViewerActivity extends Activity {
                     || action == MotionEvent.ACTION_UP
                     || action == MotionEvent.ACTION_CANCEL) {
                 lastPinchDistance = 0f;
+                vertexDragUndoSaved = false;
             }
 
             return true;
         });
     }
 
-    private void addMoveButton(
-            LinearLayout parent,
-            String label,
-            float dx, float dy, float dz) {
-
-        Button b = button(label);
-        b.setTextSize(12);
+    private void addViewButton(LinearLayout parent, String viewName) {
+        Button b = button(viewName);
+        b.setTextSize(11);
 
         b.setOnClickListener(v -> {
-            if (!editMode) {
-                Toast.makeText(this,
-                    "Enable EDIT VERTEX first.",
-                    Toast.LENGTH_SHORT).show();
-                return;
-            }
-
-            if (renderer.moveSelectedVertex(
-                    dx * 0.05f,
-                    dy * 0.05f,
-                    dz * 0.05f)) {
-
-                glView.requestRender();
-                hint.setText(
-                    "Vertex " + (renderer.getSelectedVertex() + 1)
-                    + " moved"
-                );
-
-            } else {
-                Toast.makeText(this,
-                    "Select a vertex first.",
-                    Toast.LENGTH_SHORT).show();
-            }
+            renderer.setView(viewName);
+            glView.requestRender();
         });
 
         parent.addView(b, new LinearLayout.LayoutParams(
-            0, dp(48), 1
+            0, dp(46), 1
         ));
     }
 
