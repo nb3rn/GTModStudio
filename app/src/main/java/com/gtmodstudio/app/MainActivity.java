@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.content.Intent;
 import android.net.Uri;
+import android.provider.OpenableColumns;
+import androidx.documentfile.provider.DocumentFile;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -20,6 +22,9 @@ public class MainActivity extends Activity {
     int gray = Color.rgb(165, 180, 190);
 
     TextView selectedFile;
+
+    static final int REQUEST_FILE = 100;
+    static final int REQUEST_FOLDER = 101;
 
     int dp(float value) {
         return (int)(value * getResources().getDisplayMetrics().density);
@@ -102,9 +107,12 @@ public class MainActivity extends Activity {
         welcome.setPadding(0, dp(22), 0, dp(16));
         root.addView(welcome);
 
-        // IMPORT HERO CARD
-        addCard(root, "IMPORT GAME", "Open ISO, VOL or game files",
-            "＋", green, 0, v -> openFile("*/*", 100));
+        // PROJECT SELECTION
+        addCard(root, "SELECT FILE", "Choose ISO, VOL, OBJ or image files",
+            "＋", green, 0, v -> openFile("*/*", REQUEST_FILE));
+
+        addCard(root, "SELECT FOLDER", "Choose a folder containing game assets",
+            "▣", green, 0, v -> openFolder());
 
         // SECTION TITLE
         TextView section = new TextView(this);
@@ -128,7 +136,7 @@ public class MainActivity extends Activity {
 
         // SELECTED FILE PANEL
         TextView fileTitle = new TextView(this);
-        fileTitle.setText("CURRENT FILE");
+        fileTitle.setText("CURRENT PROJECT");
         fileTitle.setTextColor(gray);
         fileTitle.setTextSize(11);
         fileTitle.setTypeface(null, Typeface.BOLD);
@@ -136,7 +144,7 @@ public class MainActivity extends Activity {
         root.addView(fileTitle);
 
         selectedFile = new TextView(this);
-        selectedFile.setText("No file selected\\nImport a game file to get started.");
+        selectedFile.setText("No project selected\\nSelect a file or folder to get started.");
         selectedFile.setTextColor(gray);
         selectedFile.setTextSize(12);
         selectedFile.setPadding(dp(16), dp(16), dp(16), dp(16));
@@ -254,23 +262,88 @@ public class MainActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.setType(type);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        );
         startActivityForResult(intent, request);
+    }
+
+    void openFolder() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        );
+        startActivityForResult(intent, REQUEST_FOLDER);
+    }
+
+    String getFileDisplayName(Uri uri) {
+        String name = uri.getLastPathSegment();
+
+        try (android.database.Cursor cursor = getContentResolver().query(
+                uri, new String[]{OpenableColumns.DISPLAY_NAME},
+                null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (index >= 0) name = cursor.getString(index);
+            }
+        } catch (Exception ignored) {}
+
+        return name == null ? "Selected item" : name;
+    }
+
+    void refreshProjectDisplay() {
+        if (selectedFile == null) return;
+
+        if (!ProjectSession.hasSelection(this)) {
+            selectedFile.setText(
+                "No project selected\nSelect a file or folder to get started.");
+            return;
+        }
+
+        String type = ProjectSession.isFolder(this)
+                ? "SELECTED FOLDER" : "SELECTED FILE";
+
+        selectedFile.setText(
+            type + "\n" + ProjectSession.getName(this)
+            + "\n\n" + ProjectSession.getUri(this));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshProjectDisplay();
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
 
-        if (result == RESULT_OK && data != null) {
-            Uri uri = data.getData();
+        if (result != RESULT_OK || data == null) return;
 
-            if (uri != null) {
-                selectedFile.setText(
-                    "SELECTED FILE\\n" + uri.getLastPathSegment()
-                    + "\\n\\n" + uri
-                );
-            }
+        Uri uri = data.getData();
+        if (uri == null) return;
+
+        boolean isFolder = request == REQUEST_FOLDER;
+        String displayName;
+
+        if (isFolder) {
+            DocumentFile folder = DocumentFile.fromTreeUri(this, uri);
+            displayName = folder != null && folder.getName() != null
+                    ? folder.getName() : "Selected folder";
+        } else {
+            displayName = getFileDisplayName(uri);
         }
+
+        ProjectSession.saveSelection(
+            this, data, uri, isFolder, displayName);
+
+        refreshProjectDisplay();
+        showMessage((isFolder ? "Folder" : "File")
+                + " selected: " + displayName);
     }
 
     void showMessage(String message) {

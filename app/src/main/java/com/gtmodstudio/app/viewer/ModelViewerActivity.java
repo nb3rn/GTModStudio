@@ -13,12 +13,17 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.opengl.GLSurfaceView;
 import android.widget.Toast;
+import android.app.AlertDialog;
+import androidx.documentfile.provider.DocumentFile;
+import com.gtmodstudio.app.ProjectSession;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 
 import java.io.InputStream;
 
 public class ModelViewerActivity extends Activity {
 
-    private static final int PICK_OBJ = 301;
 
     private int bg = Color.rgb(12, 19, 27);
     private int green = Color.rgb(0, 220, 165);
@@ -34,6 +39,7 @@ public class ModelViewerActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         buildUI();
+        loadSelectedProject();
     }
 
     private int dp(float value) {
@@ -89,8 +95,8 @@ public class ModelViewerActivity extends Activity {
         controls.setGravity(Gravity.CENTER);
         controls.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button open = button("OPEN OBJ");
-        open.setOnClickListener(v -> openObj());
+        Button open = button("LOAD PROJECT");
+        open.setOnClickListener(v -> loadSelectedProject());
 
         Button mode = button("WIREFRAME");
         mode.setOnClickListener(v -> {
@@ -159,60 +165,132 @@ public class ModelViewerActivity extends Activity {
         });
     }
 
-    private void openObj() {
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        intent.setType("*/*");
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        startActivityForResult(intent, PICK_OBJ);
+    private void loadSelectedProject() {
+        Uri uri = ProjectSession.getUri(this);
+
+        if (uri == null) {
+            Toast.makeText(this,
+                "Select a file or folder from the main menu first.",
+                Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        if (!ProjectSession.isFolder(this)) {
+            String name = ProjectSession.getName(this);
+
+            if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(".obj")) {
+                Toast.makeText(this,
+                    "The selected file is not an OBJ model.",
+                    Toast.LENGTH_LONG).show();
+                return;
+            }
+
+            loadObj(uri, name);
+            return;
+        }
+
+        DocumentFile folder = DocumentFile.fromTreeUri(this, uri);
+
+        if (folder == null || !folder.canRead()) {
+            Toast.makeText(this,
+                "Cannot access the selected folder.",
+                Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        List<DocumentFile> models = new ArrayList<>();
+        findObjFiles(folder, models, 0);
+
+        if (models.isEmpty()) {
+            Toast.makeText(this,
+                "No OBJ files found in this folder.",
+                Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        if (models.size() == 1) {
+            DocumentFile model = models.get(0);
+            loadObj(model.getUri(), model.getName());
+            return;
+        }
+
+        String[] names = new String[models.size()];
+
+        for (int i = 0; i < models.size(); i++) {
+            names[i] = models.get(i).getName();
+        }
+
+        new AlertDialog.Builder(this)
+            .setTitle("SELECT 3D MODEL")
+            .setItems(names, (dialog, which) -> {
+                DocumentFile selected = models.get(which);
+                loadObj(selected.getUri(), selected.getName());
+            })
+            .setNegativeButton("CANCEL", null)
+            .show();
     }
 
-    @Override
-    protected void onActivityResult(
-        int requestCode, int resultCode, Intent data
-    ) {
-        super.onActivityResult(requestCode, resultCode, data);
+    private void findObjFiles(
+            DocumentFile directory,
+            List<DocumentFile> output,
+            int depth) {
 
-        if (requestCode == PICK_OBJ &&
-            resultCode == RESULT_OK &&
-            data != null) {
+        if (depth > 8) return;
 
-            Uri uri = data.getData();
+        try {
+            for (DocumentFile child : directory.listFiles()) {
+                if (child.isDirectory()) {
+                    findObjFiles(child, output, depth + 1);
+                } else {
+                    String name = child.getName();
 
-            if (uri == null) return;
+                    if (name != null &&
+                        name.toLowerCase(Locale.ROOT).endsWith(".obj") &&
+                        child.canRead()) {
+                        output.add(child);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
 
-            try {
-                getContentResolver().takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                );
+    private void loadObj(Uri uri, String name) {
+        fileName.setText("Loading " + name + "...");
 
-                InputStream input =
-                    getContentResolver().openInputStream(uri);
+        new Thread(() -> {
+            try (InputStream input =
+                    getContentResolver().openInputStream(uri)) {
+
+                if (input == null) {
+                    throw new java.io.IOException("Cannot open OBJ file.");
+                }
 
                 ObjModel model = ObjModel.load(input);
-
-                if (input != null) input.close();
-
                 renderer.setModel(model);
-                glView.requestRender();
 
-                fileName.setText(
-                    uri.getLastPathSegment() +
-                    "  •  " + model.vertexCount + " vertices"
-                );
+                runOnUiThread(() -> {
+                    glView.requestRender();
 
-                Toast.makeText(
-                    this, "3D model loaded!",
-                    Toast.LENGTH_SHORT
-                ).show();
+                    fileName.setText(
+                        name + "  •  " + model.vertexCount + " vertices"
+                    );
+
+                    Toast.makeText(this,
+                        "3D model loaded!",
+                        Toast.LENGTH_SHORT).show();
+                });
 
             } catch (Exception e) {
-                Toast.makeText(
-                    this,
-                    "OBJ error: " + e.getMessage(),
-                    Toast.LENGTH_LONG
-                ).show();
+                runOnUiThread(() -> {
+                    fileName.setText("Failed to load model");
+
+                    Toast.makeText(this,
+                        "OBJ error: " + e.getMessage(),
+                        Toast.LENGTH_LONG).show();
+                });
             }
-        }
+        }).start();
     }
 
     @Override

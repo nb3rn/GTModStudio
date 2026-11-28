@@ -1,6 +1,11 @@
 package com.gtmodstudio.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import androidx.documentfile.provider.DocumentFile;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import android.os.Bundle;
 import android.content.Intent;
 import android.net.Uri;
@@ -123,6 +128,7 @@ public class TextureEditorActivity extends Activity {
         getWindow().setStatusBarColor(bg);
         getWindow().setNavigationBarColor(bg);
         buildUI();
+        loadSelectedProject();
     }
 
     void buildUI() {
@@ -286,65 +292,166 @@ public class TextureEditorActivity extends Activity {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.setType("image/*");
         i.addCategory(Intent.CATEGORY_OPENABLE);
-        startActivityForResult(i,IMPORT);
+        i.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION |
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        );
+        startActivityForResult(i, IMPORT);
+    }
+
+    void loadSelectedProject() {
+        Uri uri = ProjectSession.getUri(this);
+
+        if (uri == null) return;
+
+        if (!ProjectSession.isFolder(this)) {
+            String name = ProjectSession.getName(this);
+
+            if (!isImageFile(name)) {
+                Toast.makeText(this,
+                    "The selected file is not an image.",
+                    Toast.LENGTH_LONG).show();
+                return;
+            }
+
+            loadImage(uri);
+            return;
+        }
+
+        DocumentFile folder = DocumentFile.fromTreeUri(this, uri);
+
+        if (folder == null || !folder.canRead()) {
+            Toast.makeText(this,
+                "Cannot access the selected folder.",
+                Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        List<DocumentFile> images = new ArrayList<>();
+        findImages(folder, images, 0);
+
+        if (images.isEmpty()) {
+            Toast.makeText(this,
+                "No supported images found in this folder.",
+                Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        if (images.size() == 1) {
+            loadImage(images.get(0).getUri());
+            return;
+        }
+
+        String[] names = new String[images.size()];
+
+        for (int i = 0; i < images.size(); i++) {
+            names[i] = images.get(i).getName();
+        }
+
+        new AlertDialog.Builder(this)
+            .setTitle("SELECT TEXTURE")
+            .setItems(names, (dialog, which) ->
+                loadImage(images.get(which).getUri()))
+            .setNegativeButton("CANCEL", null)
+            .show();
+    }
+
+    boolean isImageFile(String name) {
+        if (name == null) return false;
+
+        String lower = name.toLowerCase(Locale.ROOT);
+
+        return lower.endsWith(".png") ||
+               lower.endsWith(".jpg") ||
+               lower.endsWith(".jpeg") ||
+               lower.endsWith(".bmp") ||
+               lower.endsWith(".webp");
+    }
+
+    void findImages(
+            DocumentFile directory,
+            List<DocumentFile> output,
+            int depth) {
+
+        if (depth > 8 || output.size() >= 200) return;
+
+        try {
+            for (DocumentFile child : directory.listFiles()) {
+                if (output.size() >= 200) break;
+
+                if (child.isDirectory()) {
+                    findImages(child, output, depth + 1);
+                } else if (isImageFile(child.getName()) &&
+                           child.canRead()) {
+                    output.add(child);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    void loadImage(Uri uri) {
+        try (InputStream in =
+                getContentResolver().openInputStream(uri)) {
+
+            Bitmap loaded = BitmapFactory.decodeStream(in);
+
+            if (loaded == null)
+                throw new Exception("Invalid image");
+
+            if (bitmap != null && !bitmap.isRecycled())
+                bitmap.recycle();
+
+            if (undoBitmap != null && !undoBitmap.isRecycled())
+                undoBitmap.recycle();
+
+            undoBitmap = null;
+            bitmap = loaded;
+            setCutMode(false);
+            rotation = 0;
+
+            image.setImageBitmap(bitmap);
+            image.post(() -> fitImage());
+            image.setVisibility(View.VISIBLE);
+            empty.setVisibility(View.GONE);
+
+            info.setText(bitmap.getWidth() + " × " +
+                bitmap.getHeight() + " px • " + bitmap.getConfig());
+
+            Toast.makeText(this, "Texture loaded",
+                Toast.LENGTH_SHORT).show();
+
+        } catch (Exception e) {
+            Toast.makeText(this, "Cannot open image: " +
+                e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override
-    protected void onActivityResult(int request,int result,Intent data) {
-        super.onActivityResult(request,result,data);
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
 
-        if(result != RESULT_OK || data == null ||
-           data.getData() == null) return;
+        if (result != RESULT_OK || data == null ||
+            data.getData() == null) return;
 
         Uri uri = data.getData();
 
-        if(request == IMPORT) {
+        if (request == IMPORT) {
+            int flags = data.getFlags() &
+                (Intent.FLAG_GRANT_READ_URI_PERMISSION |
+                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+
             try {
-                int flags = data.getFlags() &
-                    (Intent.FLAG_GRANT_READ_URI_PERMISSION |
-                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-
-                try {
-                    getContentResolver()
-                        .takePersistableUriPermission(uri,flags);
-                } catch(Exception ignored) {}
-
-                InputStream in =
-                    getContentResolver().openInputStream(uri);
-                Bitmap loaded = BitmapFactory.decodeStream(in);
-                if(in != null) in.close();
-
-                if(loaded == null)
-                    throw new Exception("Invalid image");
-
-                if(bitmap != null && !bitmap.isRecycled())
-                    bitmap.recycle();
-
-                if (undoBitmap != null && !undoBitmap.isRecycled())
-                    undoBitmap.recycle();
-                undoBitmap = null;
-                bitmap = loaded;
-                setCutMode(false);
-                rotation = 0;
-
-                image.setImageBitmap(bitmap);
-                image.post(() -> fitImage());
-                image.setVisibility(View.VISIBLE);
-                empty.setVisibility(View.GONE);
-
-                info.setText(bitmap.getWidth()+" × "+
-                    bitmap.getHeight()+" px • "+bitmap.getConfig());
-
-                Toast.makeText(this,"Texture loaded",
-                    Toast.LENGTH_SHORT).show();
-
-            } catch(Exception e) {
-                Toast.makeText(this,"Cannot open image: "+
-                    e.getMessage(),Toast.LENGTH_LONG).show();
+                getContentResolver()
+                    .takePersistableUriPermission(uri, flags);
+            } catch (Exception ignored) {
             }
+
+            loadImage(uri);
         }
 
-        if(request == SAVE) writeImage(uri);
+        if (request == SAVE) writeImage(uri);
     }
 
     void setupTouchControls() {
