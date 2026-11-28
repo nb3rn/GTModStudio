@@ -59,9 +59,11 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
     private volatile float rotationX = -15f;
     private volatile float rotationY = 25f;
     private volatile float zoom = 4f;
+    private volatile boolean orthographicView = false;
     private volatile boolean wireframe = false;
     private volatile boolean editMode = false;
     private volatile int selectedVertex = -1;
+    private volatile int selectedTriangle = -1;
 
     private volatile int viewportWidth = 1;
     private volatile int viewportHeight = 1;
@@ -111,7 +113,9 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         rotationX = -15f;
         rotationY = 25f;
         zoom = 4f;
+        orthographicView = false;
         selectedVertex = -1;
+        selectedTriangle = -1;
         undoStack.clear();
     }
 
@@ -196,14 +200,33 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
         GLES20.glViewport(0, 0, width, height);
 
-        Matrix.perspectiveM(
-            projection, 0, 45f,
-            (float) width / Math.max(height, 1),
-            0.1f, 100f
-        );
+        updateProjection();
+    }
+
+    private void updateProjection() {
+        float aspect = (float) viewportWidth / viewportHeight;
+
+        if (orthographicView) {
+            float halfHeight = zoom * 0.41421356f;
+
+            Matrix.orthoM(
+                projection, 0,
+                -halfHeight * aspect,
+                halfHeight * aspect,
+                -halfHeight,
+                halfHeight,
+                0.1f, 100f
+            );
+        } else {
+            Matrix.perspectiveM(
+                projection, 0, 45f,
+                aspect, 0.1f, 100f
+            );
+        }
     }
 
     private void updateMatrices() {
+        updateProjection();
         Matrix.setLookAtM(
             view, 0,
             0f, 0f, zoom,
@@ -281,6 +304,21 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             );
         }
 
+        // Highlight selected triangle.
+        int selectedFace = selectedTriangle;
+        if (editMode && selectedFace >= 0 &&
+                selectedFace < currentModel.triangleIndices.length / 3) {
+            GLES20.glUniform4f(colorHandle, 1f, 0.48f, 0.05f, 1f);
+            GLES20.glLineWidth(4f);
+            vertices.position(selectedFace * 9);
+            GLES20.glVertexAttribPointer(
+                positionHandle, 3, GLES20.GL_FLOAT,
+                false, 0, vertices
+            );
+            GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, 3);
+            vertices.position(0);
+        }
+
         // Display editable source vertices above the model surface.
         if (editMode && points != null) {
             GLES20.glDisable(GLES20.GL_DEPTH_TEST);
@@ -356,6 +394,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         model = updated;
         editableVertices = source.clone();
         meshBuffers = buffers;
+        selectedTriangle = -1;
     }
 
     public synchronized boolean deleteSelectedVertex() {
@@ -570,6 +609,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
     }
 
     public void rotate(float dx, float dy) {
+        orthographicView = false;
         rotationY += dx * 0.5f;
         rotationX = Math.max(
             -89f, Math.min(89f, rotationX + dy * 0.5f)
@@ -587,6 +627,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
     public void setEditMode(boolean enabled) {
         editMode = enabled;
         selectedVertex = -1;
+        selectedTriangle = -1;
     }
 
     public void setView(String view) {
@@ -594,27 +635,33 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
         switch (view.toUpperCase(java.util.Locale.ROOT)) {
             case "FRONT":
+                orthographicView = true;
                 rotationX = 0f;
                 rotationY = 0f;
                 break;
             case "BACK":
+                orthographicView = true;
                 rotationX = 0f;
                 rotationY = 180f;
                 break;
             case "LEFT":
+                orthographicView = true;
                 rotationX = 0f;
                 rotationY = 90f;
                 break;
             case "RIGHT":
+                orthographicView = true;
                 rotationX = 0f;
                 rotationY = -90f;
                 break;
             case "TOP":
-                rotationX = 89f;
+                orthographicView = true;
+                rotationX = 90f;
                 rotationY = 0f;
                 break;
             case "BOTTOM":
-                rotationX = -89f;
+                orthographicView = true;
+                rotationX = -90f;
                 rotationY = 0f;
                 break;
         }
@@ -648,11 +695,26 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         float[] localVP = new float[16];
         float[] localMVP = new float[16];
 
-        Matrix.perspectiveM(
-            localProjection, 0, 45f,
-            (float) viewportWidth / Math.max(viewportHeight, 1),
-            0.1f, 100f
-        );
+        float aspect = (float) viewportWidth /
+            Math.max(viewportHeight, 1);
+
+        if (orthographicView) {
+            float halfHeight = zoom * 0.41421356f;
+
+            Matrix.orthoM(
+                localProjection, 0,
+                -halfHeight * aspect,
+                halfHeight * aspect,
+                -halfHeight,
+                halfHeight,
+                0.1f, 100f
+            );
+        } else {
+            Matrix.perspectiveM(
+                localProjection, 0, 45f,
+                aspect, 0.1f, 100f
+            );
+        }
 
         Matrix.setLookAtM(
             localView, 0,
@@ -703,6 +765,196 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         }
 
         selectedVertex = bestIndex;
+        selectedTriangle = -1;
         return bestIndex;
+    }
+
+    public synchronized int pickTriangle(float screenX, float screenY) {
+        ObjModel current = model;
+        float[] editable = editableVertices;
+
+        if (!editMode || current == null || editable == null ||
+                viewportWidth <= 0 || viewportHeight <= 0) {
+            return -1;
+        }
+
+        float[] projectionMatrix = new float[16];
+        float[] viewMatrix = new float[16];
+        float[] modelMatrix = new float[16];
+        float[] vpMatrix = new float[16];
+        float[] mvpMatrix = new float[16];
+        float[] inverseMvp = new float[16];
+
+        float aspect = (float) viewportWidth / viewportHeight;
+
+        if (orthographicView) {
+            float halfHeight = zoom * 0.41421356f;
+            Matrix.orthoM(
+                projectionMatrix, 0,
+                -halfHeight * aspect, halfHeight * aspect,
+                -halfHeight, halfHeight,
+                0.1f, 100f
+            );
+        } else {
+            Matrix.perspectiveM(
+                projectionMatrix, 0, 45f, aspect, 0.1f, 100f
+            );
+        }
+
+        Matrix.setLookAtM(
+            viewMatrix, 0,
+            0f, 0f, zoom,
+            0f, 0f, 0f,
+            0f, 1f, 0f
+        );
+
+        Matrix.setIdentityM(modelMatrix, 0);
+        Matrix.rotateM(modelMatrix, 0, rotationX, 1f, 0f, 0f);
+        Matrix.rotateM(modelMatrix, 0, rotationY, 0f, 1f, 0f);
+
+        Matrix.multiplyMM(vpMatrix, 0, viewMatrix, 0, modelMatrix, 0);
+        Matrix.multiplyMM(mvpMatrix, 0, projectionMatrix, 0, vpMatrix, 0);
+
+        if (!Matrix.invertM(inverseMvp, 0, mvpMatrix, 0)) {
+            return -1;
+        }
+
+        float ndcX = 2f * screenX / viewportWidth - 1f;
+        float ndcY = 1f - 2f * screenY / viewportHeight;
+
+        float[] nearPoint = {ndcX, ndcY, -1f, 1f};
+        float[] farPoint = {ndcX, ndcY, 1f, 1f};
+
+        float[] nearWorld = new float[4];
+        float[] farWorld = new float[4];
+
+        Matrix.multiplyMV(nearWorld, 0, inverseMvp, 0, nearPoint, 0);
+        Matrix.multiplyMV(farWorld, 0, inverseMvp, 0, farPoint, 0);
+
+        if (Math.abs(nearWorld[3]) < 0.000001f ||
+                Math.abs(farWorld[3]) < 0.000001f) {
+            return -1;
+        }
+
+        float ox = nearWorld[0] / nearWorld[3];
+        float oy = nearWorld[1] / nearWorld[3];
+        float oz = nearWorld[2] / nearWorld[3];
+
+        float dx = farWorld[0] / farWorld[3] - ox;
+        float dy = farWorld[1] / farWorld[3] - oy;
+        float dz = farWorld[2] / farWorld[3] - oz;
+
+        int[] indices = current.triangleIndices;
+        int bestTriangle = -1;
+        float nearest = Float.MAX_VALUE;
+
+        for (int i = 0; i + 2 < indices.length; i += 3) {
+            int ia = indices[i] * 3;
+            int ib = indices[i + 1] * 3;
+            int ic = indices[i + 2] * 3;
+
+            float distance = rayTriangle(
+                ox, oy, oz, dx, dy, dz,
+                editable[ia], editable[ia + 1], editable[ia + 2],
+                editable[ib], editable[ib + 1], editable[ib + 2],
+                editable[ic], editable[ic + 1], editable[ic + 2]
+            );
+
+            if (distance >= 0f && distance < nearest) {
+                nearest = distance;
+                bestTriangle = i / 3;
+            }
+        }
+
+        selectedVertex = -1;
+        selectedTriangle = bestTriangle;
+        return bestTriangle;
+    }
+
+    private static float rayTriangle(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float ax, float ay, float az,
+            float bx, float by, float bz,
+            float cx, float cy, float cz) {
+
+        float e1x = bx - ax;
+        float e1y = by - ay;
+        float e1z = bz - az;
+
+        float e2x = cx - ax;
+        float e2y = cy - ay;
+        float e2z = cz - az;
+
+        float px = dy * e2z - dz * e2y;
+        float py = dz * e2x - dx * e2z;
+        float pz = dx * e2y - dy * e2x;
+
+        float det = e1x * px + e1y * py + e1z * pz;
+        if (Math.abs(det) < 0.000001f) return -1f;
+
+        float invDet = 1f / det;
+        float tx = ox - ax;
+        float ty = oy - ay;
+        float tz = oz - az;
+
+        float u = (tx * px + ty * py + tz * pz) * invDet;
+        if (u < 0f || u > 1f) return -1f;
+
+        float qx = ty * e1z - tz * e1y;
+        float qy = tz * e1x - tx * e1z;
+        float qz = tx * e1y - ty * e1x;
+
+        float v = (dx * qx + dy * qy + dz * qz) * invDet;
+        if (v < 0f || u + v > 1f) return -1f;
+
+        float t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+        return t >= 0f ? t : -1f;
+    }
+
+    public synchronized String getSelectedElementInfo() {
+        ObjModel current = model;
+        float[] editable = editableVertices;
+
+        if (current == null || editable == null) return "No selection";
+
+        int vertex = selectedVertex;
+
+        if (vertex >= 0 && vertex < current.sourceVertexCount) {
+            int o = vertex * 3;
+            float x = editable[o] / current.scale + current.centerX;
+            float y = editable[o + 1] / current.scale + current.centerY;
+            float z = editable[o + 2] / current.scale + current.centerZ;
+
+            return String.format(
+                java.util.Locale.US,
+                "Vertex %d | X: %.5f  Y: %.5f  Z: %.5f",
+                vertex + 1, x, y, z
+            );
+        }
+
+        int face = selectedTriangle;
+        int[] indices = current.triangleIndices;
+
+        if (face >= 0 && face * 3 + 2 < indices.length) {
+            int a = indices[face * 3] * 3;
+            int b = indices[face * 3 + 1] * 3;
+            int c = indices[face * 3 + 2] * 3;
+
+            float x = (editable[a] + editable[b] + editable[c]) /
+                (3f * current.scale) + current.centerX;
+            float y = (editable[a + 1] + editable[b + 1] + editable[c + 1]) /
+                (3f * current.scale) + current.centerY;
+            float z = (editable[a + 2] + editable[b + 2] + editable[c + 2]) /
+                (3f * current.scale) + current.centerZ;
+
+            return String.format(
+                java.util.Locale.US,
+                "Triangle %d | Center X: %.5f  Y: %.5f  Z: %.5f",
+                face + 1, x, y, z
+            );
+        }
+
+        return "No selection";
     }
 }

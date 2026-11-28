@@ -231,11 +231,22 @@ public class ModelViewerActivity extends Activity {
 
                     if (selected >= 0) {
                         hint.setText(
-                            "Vertex " + (selected + 1)
-                            + " selected • Drag to move"
+                            renderer.getSelectedElementInfo()
+                            + " • Drag to move"
                         );
                     } else {
-                        hint.setText("No vertex selected • Drag to rotate");
+                        int triangle = renderer.pickTriangle(lastX, lastY);
+
+                        if (triangle >= 0) {
+                            hint.setText(
+                                renderer.getSelectedElementInfo()
+                                + " • Drag to rotate"
+                            );
+                        } else {
+                            hint.setText(
+                                "No selection • Drag to rotate"
+                            );
+                        }
                     }
 
                     glView.requestRender();
