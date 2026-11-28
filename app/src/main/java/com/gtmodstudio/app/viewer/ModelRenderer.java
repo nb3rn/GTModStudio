@@ -8,6 +8,10 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
@@ -66,6 +70,12 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
     private volatile boolean editMode = false;
     private volatile int selectedVertex = -1;
     private volatile int selectedTriangle = -1;
+    private volatile boolean showVertices = true;
+
+    private final LinkedHashSet<Integer> selectedVertices =
+        new LinkedHashSet<>();
+    private final LinkedHashSet<Integer> selectedTriangles =
+        new LinkedHashSet<>();
 
     private volatile int viewportWidth = 1;
     private volatile int viewportHeight = 1;
@@ -120,6 +130,8 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         orthographicView = false;
         selectedVertex = -1;
         selectedTriangle = -1;
+        selectedVertices.clear();
+        selectedTriangles.clear();
         undoStack.clear();
     }
 
@@ -309,30 +321,47 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             );
         }
 
-        // Bright filled highlight for selected triangle.
-        int selectedFace = selectedTriangle;
-        if (editMode && selectedFace >= 0 &&
-                selectedFace < currentModel.triangleIndices.length / 3) {
-            vertices.position(selectedFace * 9);
-            GLES20.glVertexAttribPointer(
-                positionHandle, 3, GLES20.GL_FLOAT,
-                false, 0, vertices
-            );
+        ArrayList<Integer> faceSnapshot;
+        synchronized (this) {
+            faceSnapshot = new ArrayList<>(selectedTriangles);
+        }
 
-            GLES20.glEnable(GLES20.GL_POLYGON_OFFSET_FILL);
-            GLES20.glPolygonOffset(-1f, -1f);
-            GLES20.glUniform4f(colorHandle, 1f, 0.42f, 0.02f, 1f);
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3);
-            GLES20.glDisable(GLES20.GL_POLYGON_OFFSET_FILL);
+        if (faceSnapshot.isEmpty() && selectedTriangle >= 0) {
+            faceSnapshot.add(selectedTriangle);
+        }
 
-            GLES20.glUniform4f(colorHandle, 1f, 1f, 0.15f, 1f);
-            GLES20.glLineWidth(5f);
-            GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, 3);
+        if (editMode) {
+            for (int face : faceSnapshot) {
+                if (face < 0 ||
+                    face >= currentModel.triangleIndices.length / 3) {
+                    continue;
+                }
+
+                vertices.position(face * 9);
+                GLES20.glVertexAttribPointer(
+                    positionHandle, 3, GLES20.GL_FLOAT,
+                    false, 0, vertices
+                );
+
+                GLES20.glEnable(GLES20.GL_POLYGON_OFFSET_FILL);
+                GLES20.glPolygonOffset(-1f, -1f);
+                GLES20.glUniform4f(
+                    colorHandle, 1f, 0.42f, 0.02f, 1f
+                );
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3);
+                GLES20.glDisable(GLES20.GL_POLYGON_OFFSET_FILL);
+
+                GLES20.glUniform4f(
+                    colorHandle, 1f, 1f, 0.15f, 1f
+                );
+                GLES20.glLineWidth(5f);
+                GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, 3);
+            }
             vertices.position(0);
         }
 
-        // Display editable source vertices above the model surface.
-        if (editMode && points != null) {
+        // Display source vertices according to the selected display mode.
+        if (showVertices && points != null) {
             GLES20.glDisable(GLES20.GL_DEPTH_TEST);
             GLES20.glDisableVertexAttribArray(normalHandle);
             GLES20.glVertexAttrib3f(normalHandle, 0f, 0f, 1f);
@@ -350,23 +379,31 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
                 GLES20.GL_POINTS, 0, currentModel.sourceVertexCount
             );
 
-            // Selected vertex is red.
-            int selected = selectedVertex;
+            // Highlight every selected vertex.
+            ArrayList<Integer> vertexSnapshot;
+            synchronized (this) {
+                vertexSnapshot = new ArrayList<>(selectedVertices);
+            }
 
-            if (selected >= 0 &&
-                selected < currentModel.sourceVertexCount) {
+            if (vertexSnapshot.isEmpty() && selectedVertex >= 0) {
+                vertexSnapshot.add(selectedVertex);
+            }
 
-                GLES20.glUniform4f(
-                    colorHandle, 1f, 0.12f, 0.12f, 1f
-                );
+            GLES20.glUniform4f(
+                colorHandle, 1f, 0.12f, 0.12f, 1f
+            );
+
+            for (int selected : vertexSnapshot) {
+                if (selected < 0 ||
+                    selected >= currentModel.sourceVertexCount) {
+                    continue;
+                }
 
                 points.position(selected * 3);
-
                 GLES20.glVertexAttribPointer(
                     positionHandle, 3, GLES20.GL_FLOAT,
                     false, 0, points
                 );
-
                 GLES20.glDrawArrays(GLES20.GL_POINTS, 0, 1);
             }
 
@@ -604,7 +641,10 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         model = updated;
         editableVertices = source.clone();
         meshBuffers = buffers;
+        selectedVertex = -1;
         selectedTriangle = -1;
+        selectedVertices.clear();
+        selectedTriangles.clear();
     }
 
     public synchronized boolean deleteSelectedVertex() {
@@ -709,18 +749,33 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         float[] original = editableVertices;
         float[] points = original == null ? null : original.clone();
 
-        int selected = selectedVertex;
+        LinkedHashSet<Integer> moving =
+            new LinkedHashSet<>(selectedVertices);
 
-        if (current == null || points == null ||
-            selected < 0 || selected >= current.sourceVertexCount) {
+        if (moving.isEmpty() && selectedVertex >= 0) {
+            moving.add(selectedVertex);
+        }
+
+        if (current == null || points == null || moving.isEmpty()) {
             return false;
         }
 
-        int offset = selected * 3;
+        boolean moved = false;
 
-        points[offset] += dx;
-        points[offset + 1] += dy;
-        points[offset + 2] += dz;
+        for (int selected : moving) {
+            if (selected < 0 ||
+                selected >= current.sourceVertexCount) {
+                continue;
+            }
+
+            int offset = selected * 3;
+            points[offset] += dx;
+            points[offset + 1] += dy;
+            points[offset + 2] += dz;
+            moved = true;
+        }
+
+        if (!moved) return false;
 
         float[] expanded = new float[current.triangleIndices.length * 3];
 
@@ -852,12 +907,38 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
         ObjModel current = model;
         float[] source = editableVertices;
-        int selected = selectedTriangle;
 
-        if (current == null || source == null || selected < 0 ||
-                selected >= current.triangleIndices.length / 3 ||
+        if (current == null || source == null ||
+                (selectedTriangles.isEmpty() && selectedTriangle < 0) ||
                 viewportHeight <= 0) {
             return false;
+        }
+
+        boolean[] movedVertices = new boolean[source.length / 3];
+        int triangleCount = current.triangleIndices.length / 3;
+
+        if (selectedTriangles.isEmpty()) {
+            if (selectedTriangle >= triangleCount) return false;
+
+            int offset = selectedTriangle * 3;
+            for (int i = 0; i < 3; i++) {
+                int vertex = current.triangleIndices[offset + i];
+                if (vertex >= 0 && vertex < movedVertices.length) {
+                    movedVertices[vertex] = true;
+                }
+            }
+        } else {
+            for (int face : selectedTriangles) {
+                if (face < 0 || face >= triangleCount) continue;
+
+                int offset = face * 3;
+                for (int i = 0; i < 3; i++) {
+                    int vertex = current.triangleIndices[offset + i];
+                    if (vertex >= 0 && vertex < movedVertices.length) {
+                        movedVertices[vertex] = true;
+                    }
+                }
+            }
         }
 
         float worldPerPixel =
@@ -883,10 +964,11 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         Matrix.multiplyMV(modelDelta, 0, inverse, 0, screenDelta, 0);
 
         float[] points = source.clone();
-        int faceOffset = selected * 3;
 
-        for (int i = 0; i < 3; i++) {
-            int offset = current.triangleIndices[faceOffset + i] * 3;
+        for (int vertex = 0; vertex < movedVertices.length; vertex++) {
+            if (!movedVertices[vertex]) continue;
+
+            int offset = vertex * 3;
             points[offset] += modelDelta[0];
             points[offset + 1] += modelDelta[1];
             points[offset + 2] += modelDelta[2];
@@ -980,10 +1062,156 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         wireframe = enabled;
     }
 
-    public void setEditMode(boolean enabled) {
+    // 0 wireframe + vertex, 1 solid + vertex
+    // 2 wireframe only, 3 solid only
+    public void setDisplayMode(int mode) {
+        int value = ((mode % 4) + 4) % 4;
+        wireframe = value == 0 || value == 2;
+        showVertices = value == 0 || value == 1;
+    }
+
+    public synchronized void setEditMode(boolean enabled) {
         editMode = enabled;
         selectedVertex = -1;
         selectedTriangle = -1;
+        selectedVertices.clear();
+        selectedTriangles.clear();
+    }
+
+    private int lastSelected(LinkedHashSet<Integer> selection) {
+        int result = -1;
+        for (int value : selection) result = value;
+        return result;
+    }
+
+    public synchronized int getSelectedVertexCount() {
+        return selectedVertices.size();
+    }
+
+    public synchronized int getSelectedTriangleCount() {
+        return selectedTriangles.size();
+    }
+
+
+    public synchronized boolean createFaceFromSelectedVertices() {
+        if (editableVertices == null || selectedVertices.size() < 3) {
+            return false;
+        }
+
+        final ArrayList<Integer> order =
+            new ArrayList<>(selectedVertices);
+
+        final int vertexCount = editableVertices.length / 3;
+        for (int id : order) {
+            if (id < 0 || id >= vertexCount) return false;
+        }
+
+        final float[] center = new float[3];
+        for (int id : order) {
+            int i = id * 3;
+            center[0] += editableVertices[i];
+            center[1] += editableVertices[i + 1];
+            center[2] += editableVertices[i + 2];
+        }
+
+        center[0] /= order.size();
+        center[1] /= order.size();
+        center[2] /= order.size();
+
+        int first = order.get(0) * 3;
+        final float[] u = {
+            editableVertices[first] - center[0],
+            editableVertices[first + 1] - center[1],
+            editableVertices[first + 2] - center[2]
+        };
+
+        float uLength = (float) Math.sqrt(
+            u[0] * u[0] + u[1] * u[1] + u[2] * u[2]
+        );
+        if (uLength < 0.00001f) return false;
+
+        for (int i = 0; i < 3; i++) u[i] /= uLength;
+
+        float[] normal = null;
+
+        for (int n = 1; n < order.size(); n++) {
+            int index = order.get(n) * 3;
+
+            float x = editableVertices[index] - center[0];
+            float y = editableVertices[index + 1] - center[1];
+            float z = editableVertices[index + 2] - center[2];
+
+            float nx = u[1] * z - u[2] * y;
+            float ny = u[2] * x - u[0] * z;
+            float nz = u[0] * y - u[1] * x;
+
+            float length = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+
+            if (length > 0.00001f) {
+                normal = new float[] {
+                    nx / length, ny / length, nz / length
+                };
+                break;
+            }
+        }
+
+        if (normal == null) return false;
+
+        final float[] v = {
+            normal[1] * u[2] - normal[2] * u[1],
+            normal[2] * u[0] - normal[0] * u[2],
+            normal[0] * u[1] - normal[1] * u[0]
+        };
+
+        Collections.sort(order, new Comparator<Integer>() {
+            @Override
+            public int compare(Integer a, Integer b) {
+                int ia = a * 3;
+                int ib = b * 3;
+
+                float ax = editableVertices[ia] - center[0];
+                float ay = editableVertices[ia + 1] - center[1];
+                float az = editableVertices[ia + 2] - center[2];
+
+                float bx = editableVertices[ib] - center[0];
+                float by = editableVertices[ib + 1] - center[1];
+                float bz = editableVertices[ib + 2] - center[2];
+
+                double angleA = Math.atan2(
+                    ax * v[0] + ay * v[1] + az * v[2],
+                    ax * u[0] + ay * u[1] + az * u[2]
+                );
+
+                double angleB = Math.atan2(
+                    bx * v[0] + by * v[1] + bz * v[2],
+                    bx * u[0] + by * u[1] + bz * u[2]
+                );
+
+                return Double.compare(angleA, angleB);
+            }
+        });
+
+        int[] oldIndices = model.triangleIndices;
+        int[] newIndices = new int[
+            oldIndices.length + (order.size() - 2) * 3
+        ];
+
+        System.arraycopy(
+            oldIndices, 0, newIndices, 0, oldIndices.length
+        );
+
+        int out = oldIndices.length;
+        int firstVertex = order.get(0);
+
+        for (int i = 1; i < order.size() - 1; i++) {
+            newIndices[out++] = firstVertex;
+            newIndices[out++] = order.get(i);
+            newIndices[out++] = order.get(i + 1);
+        }
+
+        saveUndoState();
+        installMesh(editableVertices.clone(), newIndices);
+        return true;
     }
 
     public void setView(String view) {
@@ -1128,9 +1356,18 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             }
         }
 
-        selectedVertex = bestIndex;
+        if (bestIndex < 0) return -1;
+
+        if (selectedVertices.contains(bestIndex)) {
+            selectedVertices.remove(bestIndex);
+        } else {
+            selectedVertices.add(bestIndex);
+        }
+
+        selectedVertex = lastSelected(selectedVertices);
         selectedTriangle = -1;
-        return bestIndex;
+        selectedTriangles.clear();
+        return selectedVertices.contains(bestIndex) ? bestIndex : -2;
     }
 
     public synchronized int pickTriangle(float screenX, float screenY) {
@@ -1231,9 +1468,18 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             }
         }
 
+        if (bestTriangle < 0) return -1;
+
+        if (selectedTriangles.contains(bestTriangle)) {
+            selectedTriangles.remove(bestTriangle);
+        } else {
+            selectedTriangles.add(bestTriangle);
+        }
+
+        selectedTriangle = lastSelected(selectedTriangles);
         selectedVertex = -1;
-        selectedTriangle = bestTriangle;
-        return bestTriangle;
+        selectedVertices.clear();
+        return selectedTriangles.contains(bestTriangle) ? bestTriangle : -2;
     }
 
     private static float rayTriangle(

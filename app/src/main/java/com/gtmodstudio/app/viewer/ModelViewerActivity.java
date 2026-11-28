@@ -36,6 +36,7 @@ public class ModelViewerActivity extends Activity {
     private TextView fileName;
     private float lastX, lastY;
     private boolean wireframe = false;
+    private int displayMode = 1;
     private boolean editMode = false;
     private float lastPinchDistance = 0f;
     private float lastPinchMidX = 0f;
@@ -44,6 +45,8 @@ public class ModelViewerActivity extends Activity {
     private TextView xyzReadout;
     private boolean vertexDragUndoSaved = false;
     private boolean triangleDragUndoSaved = false;
+    private boolean vertexDragActive = false;
+    private boolean triangleDragActive = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -166,29 +169,8 @@ public class ModelViewerActivity extends Activity {
             new LinearLayout.LayoutParams(-1, dp(27)));
 
         addToolButton(toolbar, "PRIMITIVE", this::showPrimitivePicker);
+        addToolButton(toolbar, "FACE", this::runCreateFace);
 
-        TextView editLabel = text("TOOLS", 10, green);
-        toolbar.addView(editLabel,
-            new LinearLayout.LayoutParams(-1, dp(27)));
-
-        addToolButton(toolbar, "UNDO", () -> {
-            if (renderer.undoLastEdit()) {
-                hint.setText("Last edit restored");
-                updateXYZ();
-                glView.requestRender();
-            } else {
-                Toast.makeText(this, "Nothing to undo.",
-                    Toast.LENGTH_SHORT).show();
-            }
-        });
-
-        addToolButton(toolbar, "WIREFRAME", () -> {
-            wireframe = !wireframe;
-            renderer.setWireframe(wireframe);
-            glView.requestRender();
-        });
-
-        addToolButton(toolbar, "LOAD", this::loadSelectedProject);
 
         toolsScroll.addView(toolbar);
         workspace.addView(toolsScroll, new LinearLayout.LayoutParams(
@@ -210,11 +192,19 @@ public class ModelViewerActivity extends Activity {
         Button open = button("LOAD PROJECT");
         open.setOnClickListener(v -> loadSelectedProject());
 
-        Button mode = button("WIREFRAME");
+        String[] displayLabels = {
+            "WIRE + VERTEX",
+            "SOLID + VERTEX",
+            "WIRE ONLY",
+            "SOLID ONLY"
+        };
+
+        Button mode = button(displayLabels[displayMode]);
+        renderer.setDisplayMode(displayMode);
         mode.setOnClickListener(v -> {
-            wireframe = !wireframe;
-            renderer.setWireframe(wireframe);
-            mode.setText(wireframe ? "SOLID" : "WIREFRAME");
+            displayMode = (displayMode + 1) % 4;
+            renderer.setDisplayMode(displayMode);
+            mode.setText(displayLabels[displayMode]);
             glView.requestRender();
         });
 
@@ -373,23 +363,31 @@ public class ModelViewerActivity extends Activity {
                 lastY = event.getY();
                 vertexDragUndoSaved = false;
                 triangleDragUndoSaved = false;
+                vertexDragActive = false;
+                triangleDragActive = false;
 
                 if (editMode) {
                     int selected = renderer.pickVertex(lastX, lastY);
 
                     if (selected >= 0) {
+                        vertexDragActive = true;
                         hint.setText(
                             renderer.getSelectedElementInfo()
-                            + " • Drag to move"
+                            + " • Drag to move selected vertices"
                         );
+                    } else if (selected == -2) {
+                        hint.setText("Vertex selection cancelled");
                     } else {
                         int triangle = renderer.pickTriangle(lastX, lastY);
 
                         if (triangle >= 0) {
+                            triangleDragActive = true;
                             hint.setText(
                                 renderer.getSelectedElementInfo()
-                                + " • Drag to move triangle"
+                                + " • Drag to move selected faces"
                             );
+                        } else if (triangle == -2) {
+                            hint.setText("Polygon selection cancelled");
                         } else {
                             hint.setText(
                                 "No selection • Drag to rotate"
@@ -444,7 +442,7 @@ public class ModelViewerActivity extends Activity {
                     float dx = x - lastX;
                     float dy = y - lastY;
 
-                    if (editMode && renderer.getSelectedVertex() >= 0) {
+                    if (editMode && vertexDragActive) {
                         if (!vertexDragUndoSaved &&
                                 (Math.abs(dx) > 0.5f || Math.abs(dy) > 0.5f)) {
                             renderer.saveUndoState();
@@ -452,8 +450,7 @@ public class ModelViewerActivity extends Activity {
                         }
 
                         renderer.moveSelectedVertexScreen(dx, dy);
-                    } else if (editMode &&
-                            renderer.getSelectedTriangle() >= 0) {
+                    } else if (editMode && triangleDragActive) {
                         if (!triangleDragUndoSaved &&
                                 (Math.abs(dx) > 0.5f || Math.abs(dy) > 0.5f)) {
                             renderer.saveUndoState();
@@ -547,6 +544,18 @@ public class ModelViewerActivity extends Activity {
             })
             .setNegativeButton("CANCEL", null)
             .show();
+    }
+
+    private void runCreateFace() {
+        if (renderer.createFaceFromSelectedVertices()) {
+            hint.setText("Face created from selected vertices");
+            updateXYZ();
+            glView.requestRender();
+        } else {
+            Toast.makeText(this,
+                "Select at least 3 vertices first.",
+                Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void runExtrude() {
