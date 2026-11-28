@@ -304,17 +304,24 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             );
         }
 
-        // Highlight selected triangle.
+        // Bright filled highlight for selected triangle.
         int selectedFace = selectedTriangle;
         if (editMode && selectedFace >= 0 &&
                 selectedFace < currentModel.triangleIndices.length / 3) {
-            GLES20.glUniform4f(colorHandle, 1f, 0.48f, 0.05f, 1f);
-            GLES20.glLineWidth(4f);
             vertices.position(selectedFace * 9);
             GLES20.glVertexAttribPointer(
                 positionHandle, 3, GLES20.GL_FLOAT,
                 false, 0, vertices
             );
+
+            GLES20.glEnable(GLES20.GL_POLYGON_OFFSET_FILL);
+            GLES20.glPolygonOffset(-1f, -1f);
+            GLES20.glUniform4f(colorHandle, 1f, 0.42f, 0.02f, 1f);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3);
+            GLES20.glDisable(GLES20.GL_POLYGON_OFFSET_FILL);
+
+            GLES20.glUniform4f(colorHandle, 1f, 1f, 0.15f, 1f);
+            GLES20.glLineWidth(5f);
             GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, 3);
             vertices.position(0);
         }
@@ -608,8 +615,138 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         );
     }
 
-    public void rotate(float dx, float dy) {
+    public synchronized boolean deleteSelectedTriangle() {
+        ObjModel current = model;
+        float[] source = editableVertices;
+        int selected = selectedTriangle;
+
+        if (current == null || source == null || selected < 0 ||
+                selected >= current.triangleIndices.length / 3 ||
+                current.triangleIndices.length <= 3) {
+            return false;
+        }
+
+        int[] oldIndices = current.triangleIndices;
+        int[] newIndices = new int[oldIndices.length - 3];
+
+        int start = selected * 3;
+        System.arraycopy(oldIndices, 0, newIndices, 0, start);
+        System.arraycopy(
+            oldIndices, start + 3,
+            newIndices, start,
+            oldIndices.length - start - 3
+        );
+
+        saveUndoState();
+        installMesh(source.clone(), newIndices);
+        selectedVertex = -1;
+        selectedTriangle = -1;
+        return true;
+    }
+
+    public synchronized boolean moveSelectedTriangleScreen(
+            float dxPixels, float dyPixels) {
+
+        ObjModel current = model;
+        float[] source = editableVertices;
+        int selected = selectedTriangle;
+
+        if (current == null || source == null || selected < 0 ||
+                selected >= current.triangleIndices.length / 3 ||
+                viewportHeight <= 0) {
+            return false;
+        }
+
+        float worldPerPixel =
+            (2f * zoom * 0.41421356f) / viewportHeight;
+
+        float[] transform = new float[16];
+        float[] inverse = new float[16];
+        float[] screenDelta = new float[] {
+            dxPixels * worldPerPixel,
+            -dyPixels * worldPerPixel,
+            0f, 0f
+        };
+        float[] modelDelta = new float[4];
+
+        Matrix.setIdentityM(transform, 0);
+        Matrix.rotateM(transform, 0, rotationX, 1f, 0f, 0f);
+        Matrix.rotateM(transform, 0, rotationY, 0f, 1f, 0f);
+
+        if (!Matrix.invertM(inverse, 0, transform, 0)) {
+            return false;
+        }
+
+        Matrix.multiplyMV(modelDelta, 0, inverse, 0, screenDelta, 0);
+
+        float[] points = source.clone();
+        int faceOffset = selected * 3;
+
+        for (int i = 0; i < 3; i++) {
+            int offset = current.triangleIndices[faceOffset + i] * 3;
+            points[offset] += modelDelta[0];
+            points[offset + 1] += modelDelta[1];
+            points[offset + 2] += modelDelta[2];
+        }
+
+        float[] expanded =
+            new float[current.triangleIndices.length * 3];
+
+        for (int i = 0; i < current.triangleIndices.length; i++) {
+            int from = current.triangleIndices[i] * 3;
+            int to = i * 3;
+            System.arraycopy(points, from, expanded, to, 3);
+        }
+
+        float[] normals = new float[expanded.length];
+
+        for (int i = 0; i < expanded.length; i += 9) {
+            float ax = expanded[i + 3] - expanded[i];
+            float ay = expanded[i + 4] - expanded[i + 1];
+            float az = expanded[i + 5] - expanded[i + 2];
+
+            float bx = expanded[i + 6] - expanded[i];
+            float by = expanded[i + 7] - expanded[i + 1];
+            float bz = expanded[i + 8] - expanded[i + 2];
+
+            float nx = ay * bz - az * by;
+            float ny = az * bx - ax * bz;
+            float nz = ax * by - ay * bx;
+
+            float length = (float)Math.sqrt(nx * nx + ny * ny + nz * nz);
+            if (length > 0f) {
+                nx /= length;
+                ny /= length;
+                nz /= length;
+            }
+
+            for (int j = 0; j < 3; j++) {
+                int offset = i + j * 3;
+                normals[offset] = nx;
+                normals[offset + 1] = ny;
+                normals[offset + 2] = nz;
+            }
+        }
+
+        meshBuffers = new MeshBuffers(
+            current,
+            createBuffer(expanded),
+            createBuffer(normals),
+            createBuffer(points)
+        );
+        editableVertices = points;
+        return true;
+    }
+
+    public void setFreeView() {
         orthographicView = false;
+        rotationX = -15f;
+        rotationY = 25f;
+    }
+
+    public void rotate(float dx, float dy) {
+        if (orthographicView) return;
+
         rotationY += dx * 0.5f;
         rotationX = Math.max(
             -89f, Math.min(89f, rotationX + dy * 0.5f)
@@ -669,6 +806,10 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
     public boolean isEditMode() {
         return editMode;
+    }
+
+    public int getSelectedTriangle() {
+        return selectedTriangle;
     }
 
     public int getSelectedVertex() {

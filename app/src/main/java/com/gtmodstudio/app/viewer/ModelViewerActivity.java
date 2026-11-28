@@ -10,6 +10,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.opengl.GLSurfaceView;
 import android.widget.Toast;
@@ -37,7 +38,9 @@ public class ModelViewerActivity extends Activity {
     private boolean editMode = false;
     private float lastPinchDistance = 0f;
     private TextView hint;
+    private TextView xyzReadout;
     private boolean vertexDragUndoSaved = false;
+    private boolean triangleDragUndoSaved = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -91,7 +94,25 @@ public class ModelViewerActivity extends Activity {
         renderer = new ModelRenderer();
         glView.setRenderer(renderer);
 
-        root.addView(glView, new LinearLayout.LayoutParams(
+        FrameLayout viewerFrame = new FrameLayout(this);
+        FrameLayout.LayoutParams glParams = new FrameLayout.LayoutParams(
+            -1, -1
+        );
+        viewerFrame.addView(glView, glParams);
+
+        xyzReadout = text("X: --  Y: --  Z: --", 11, Color.WHITE);
+        xyzReadout.setGravity(Gravity.CENTER);
+        xyzReadout.setPadding(dp(10), dp(6), dp(10), dp(6));
+        xyzReadout.setBackgroundColor(Color.argb(190, 8, 15, 22));
+
+        FrameLayout.LayoutParams xyzParams =
+            new FrameLayout.LayoutParams(
+                -2, -2, Gravity.TOP | Gravity.RIGHT
+            );
+        xyzParams.setMargins(0, dp(8), dp(8), 0);
+        viewerFrame.addView(xyzReadout, xyzParams);
+
+        root.addView(viewerFrame, new LinearLayout.LayoutParams(
             -1, 0, 1
         ));
 
@@ -159,6 +180,20 @@ public class ModelViewerActivity extends Activity {
             -1, dp(46)
         ));
 
+        LinearLayout freeRow = new LinearLayout(this);
+        freeRow.setGravity(Gravity.CENTER);
+        Button freeView = button("FREE VIEW");
+        freeView.setTextSize(12);
+        freeView.setOnClickListener(v -> {
+            renderer.setFreeView();
+            hint.setText("Free view • Drag to rotate • Pinch to zoom");
+            glView.requestRender();
+        });
+        freeRow.addView(freeView, new LinearLayout.LayoutParams(
+            -1, dp(42)
+        ));
+        root.addView(freeRow);
+
         LinearLayout editRow = new LinearLayout(this);
         editRow.setGravity(Gravity.CENTER);
         editRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -175,10 +210,32 @@ public class ModelViewerActivity extends Activity {
 
             if (renderer.deleteSelectedVertex()) {
                 hint.setText("Vertex deleted");
+                updateXYZ();
                 glView.requestRender();
             } else {
                 Toast.makeText(this,
                     "Select a vertex first. The last face cannot be deleted.",
+                    Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        Button deleteTriangle = button("DELETE TRIANGLE");
+        deleteTriangle.setTextSize(11);
+        deleteTriangle.setOnClickListener(v -> {
+            if (!editMode) {
+                Toast.makeText(this,
+                    "Enable EDIT VERTEX first.",
+                    Toast.LENGTH_SHORT).show();
+                return;
+            }
+
+            if (renderer.deleteSelectedTriangle()) {
+                hint.setText("Triangle deleted");
+                updateXYZ();
+                glView.requestRender();
+            } else {
+                Toast.makeText(this,
+                    "Select a triangle first. The last face cannot be deleted.",
                     Toast.LENGTH_SHORT).show();
             }
         });
@@ -188,6 +245,7 @@ public class ModelViewerActivity extends Activity {
         undoEdit.setOnClickListener(v -> {
             if (renderer.undoLastEdit()) {
                 hint.setText("Last edit restored");
+                updateXYZ();
                 glView.requestRender();
             } else {
                 Toast.makeText(this,
@@ -197,6 +255,8 @@ public class ModelViewerActivity extends Activity {
         });
 
         editRow.addView(deleteVertex,
+            new LinearLayout.LayoutParams(0, dp(46), 1));
+        editRow.addView(deleteTriangle,
             new LinearLayout.LayoutParams(0, dp(46), 1));
         editRow.addView(undoEdit,
             new LinearLayout.LayoutParams(0, dp(46), 1));
@@ -225,6 +285,7 @@ public class ModelViewerActivity extends Activity {
                 lastX = event.getX();
                 lastY = event.getY();
                 vertexDragUndoSaved = false;
+                triangleDragUndoSaved = false;
 
                 if (editMode) {
                     int selected = renderer.pickVertex(lastX, lastY);
@@ -240,7 +301,7 @@ public class ModelViewerActivity extends Activity {
                         if (triangle >= 0) {
                             hint.setText(
                                 renderer.getSelectedElementInfo()
-                                + " • Drag to rotate"
+                                + " • Drag to move triangle"
                             );
                         } else {
                             hint.setText(
@@ -249,6 +310,7 @@ public class ModelViewerActivity extends Activity {
                         }
                     }
 
+                    updateXYZ();
                     glView.requestRender();
                 }
 
@@ -290,10 +352,20 @@ public class ModelViewerActivity extends Activity {
                         }
 
                         renderer.moveSelectedVertexScreen(dx, dy);
+                    } else if (editMode &&
+                            renderer.getSelectedTriangle() >= 0) {
+                        if (!triangleDragUndoSaved &&
+                                (Math.abs(dx) > 0.5f || Math.abs(dy) > 0.5f)) {
+                            renderer.saveUndoState();
+                            triangleDragUndoSaved = true;
+                        }
+
+                        renderer.moveSelectedTriangleScreen(dx, dy);
                     } else {
                         renderer.rotate(dx, dy);
                     }
 
+                    updateXYZ();
                     lastX = x;
                     lastY = y;
                 }
@@ -307,10 +379,16 @@ public class ModelViewerActivity extends Activity {
                     || action == MotionEvent.ACTION_CANCEL) {
                 lastPinchDistance = 0f;
                 vertexDragUndoSaved = false;
+                triangleDragUndoSaved = false;
             }
 
             return true;
         });
+    }
+
+    private void updateXYZ() {
+        if (xyzReadout == null || renderer == null) return;
+        xyzReadout.setText(renderer.getSelectedElementInfo());
     }
 
     private void addViewButton(LinearLayout parent, String viewName) {
