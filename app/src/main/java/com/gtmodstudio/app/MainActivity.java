@@ -175,7 +175,7 @@ public class MainActivity extends Activity {
         rowParams.setMargins(0, 0, 0, dp(10));
 
         row.addView(createCard(title1, desc1, icon1, v ->
-            showMessage("3D Viewer module will be added.")
+            startActivity(new Intent(this, com.gtmodstudio.app.viewer.ModelViewerActivity.class))
         ), new LinearLayout.LayoutParams(0, dp(132), 1));
 
         View gap = new View(this);
@@ -189,7 +189,7 @@ public class MainActivity extends Activity {
 
         // Replace placeholder actions where needed
         row.getChildAt(0).setOnClickListener(v ->
-            showMessage("3D Viewer module will be added.")
+            startActivity(new Intent(this, com.gtmodstudio.app.viewer.ModelViewerActivity.class))
         );
         row.getChildAt(2).setOnClickListener(v ->
             openFile("image/*", 102)
