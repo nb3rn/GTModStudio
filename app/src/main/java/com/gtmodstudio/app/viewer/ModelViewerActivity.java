@@ -10,6 +10,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.opengl.GLSurfaceView;
@@ -114,7 +115,91 @@ public class ModelViewerActivity extends Activity {
         xyzParams.setMargins(0, dp(8), dp(8), 0);
         viewerFrame.addView(xyzReadout, xyzParams);
 
-        root.addView(viewerFrame, new LinearLayout.LayoutParams(
+        // Main workspace: vertical tool shelf on the left, 3D view on the right.
+        LinearLayout workspace = new LinearLayout(this);
+        workspace.setOrientation(LinearLayout.HORIZONTAL);
+
+        ScrollView toolsScroll = new ScrollView(this);
+        toolsScroll.setFillViewport(true);
+        toolsScroll.setBackgroundColor(Color.rgb(17, 27, 37));
+
+        LinearLayout toolbar = new LinearLayout(this);
+        toolbar.setOrientation(LinearLayout.VERTICAL);
+        toolbar.setPadding(dp(3), dp(5), dp(3), dp(5));
+
+        TextView meshLabel = text("MESH", 10, green);
+        toolbar.addView(meshLabel, new LinearLayout.LayoutParams(-1, dp(27)));
+
+        addToolButton(toolbar, "SELECT", () -> {
+            editMode = true;
+            renderer.setEditMode(true);
+            hint.setText("Tap a vertex or polygon to select it");
+        });
+
+        addToolButton(toolbar, "VERTEX", () -> {
+            editMode = true;
+            renderer.setEditMode(true);
+            hint.setText("Vertex edit mode • Tap a green point");
+        });
+
+        addToolButton(toolbar, "POLYGON", () -> {
+            editMode = true;
+            renderer.setEditMode(true);
+            hint.setText("Polygon edit mode • Tap a triangle");
+        });
+
+        addToolButton(toolbar, "EXTRUDE", this::runExtrude);
+        addToolButton(toolbar, "BEVEL", this::runBevel);
+        addToolButton(toolbar, "DELETE", () -> {
+            if (renderer.deleteSelectedTriangle()) {
+                hint.setText("Selected polygon deleted");
+                updateXYZ();
+                glView.requestRender();
+            } else {
+                Toast.makeText(this, "Select a polygon first.",
+                    Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        TextView primitiveLabel = text("CREATE", 10, green);
+        toolbar.addView(primitiveLabel,
+            new LinearLayout.LayoutParams(-1, dp(27)));
+
+        addToolButton(toolbar, "PRIMITIVE", this::showPrimitivePicker);
+
+        TextView editLabel = text("TOOLS", 10, green);
+        toolbar.addView(editLabel,
+            new LinearLayout.LayoutParams(-1, dp(27)));
+
+        addToolButton(toolbar, "UNDO", () -> {
+            if (renderer.undoLastEdit()) {
+                hint.setText("Last edit restored");
+                updateXYZ();
+                glView.requestRender();
+            } else {
+                Toast.makeText(this, "Nothing to undo.",
+                    Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        addToolButton(toolbar, "WIREFRAME", () -> {
+            wireframe = !wireframe;
+            renderer.setWireframe(wireframe);
+            glView.requestRender();
+        });
+
+        addToolButton(toolbar, "LOAD", this::loadSelectedProject);
+
+        toolsScroll.addView(toolbar);
+        workspace.addView(toolsScroll, new LinearLayout.LayoutParams(
+            dp(86), -1
+        ));
+
+        workspace.addView(viewerFrame, new LinearLayout.LayoutParams(
+            0, -1, 1
+        ));
+
+        root.addView(workspace, new LinearLayout.LayoutParams(
             -1, 0, 1
         ));
 
@@ -419,6 +504,73 @@ public class ModelViewerActivity extends Activity {
 
             return true;
         });
+    }
+
+
+    private void addToolButton(
+            LinearLayout parent, String label, Runnable action) {
+        Button b = button(label);
+        b.setTextSize(9);
+        b.setPadding(dp(1), 0, dp(1), 0);
+        b.setMinHeight(dp(42));
+        b.setOnClickListener(v -> action.run());
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            -1, dp(43)
+        );
+        lp.setMargins(0, dp(2), 0, dp(2));
+        parent.addView(b, lp);
+    }
+
+    private void showPrimitivePicker() {
+        String[] names = {
+            "Cube", "Cylinder", "Sphere",
+            "Cone", "Tube", "Torus"
+        };
+
+        new AlertDialog.Builder(this)
+            .setTitle("CREATE PRIMITIVE")
+            .setItems(names, (dialog, which) -> {
+                String[] types = {
+                    "CUBE", "CYLINDER", "SPHERE",
+                    "CONE", "TUBE", "TORUS"
+                };
+
+                if (renderer.addPrimitive(types[which])) {
+                    hint.setText(names[which] + " created");
+                    updateXYZ();
+                    glView.requestRender();
+                } else {
+                    Toast.makeText(this, "Cannot create primitive.",
+                        Toast.LENGTH_SHORT).show();
+                }
+            })
+            .setNegativeButton("CANCEL", null)
+            .show();
+    }
+
+    private void runExtrude() {
+        if (renderer.extrudeSelectedTriangle(0.25f)) {
+            hint.setText("Polygon extruded");
+            updateXYZ();
+            glView.requestRender();
+        } else {
+            Toast.makeText(this,
+                "Select a polygon first using EDIT mode.",
+                Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void runBevel() {
+        if (renderer.bevelSelectedTriangle(0.20f)) {
+            hint.setText("Polygon bevel applied");
+            updateXYZ();
+            glView.requestRender();
+        } else {
+            Toast.makeText(this,
+                "Select a polygon first using EDIT mode.",
+                Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void updateXYZ() {

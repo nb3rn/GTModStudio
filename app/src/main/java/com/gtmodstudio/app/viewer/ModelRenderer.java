@@ -393,6 +393,204 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         }
     }
 
+
+    public synchronized boolean addPrimitive(String type) {
+        MeshFactory.Mesh primitive = MeshFactory.create(type);
+
+        if (model == null || editableVertices == null) {
+            saveUndoState();
+            installMesh(primitive.vertices, primitive.indices);
+            selectedVertex = -1;
+            selectedTriangle = -1;
+            return true;
+        }
+
+        float[] oldVertices = editableVertices;
+        int[] oldIndices = model.triangleIndices;
+
+        int vertexOffset = oldVertices.length / 3;
+        int[] combinedIndices = new int[
+            oldIndices.length + primitive.indices.length
+        ];
+
+        System.arraycopy(oldIndices, 0, combinedIndices, 0,
+            oldIndices.length);
+
+        for (int i = 0; i < primitive.indices.length; i++) {
+            combinedIndices[oldIndices.length + i] =
+                primitive.indices[i] + vertexOffset;
+        }
+
+        float[] combinedVertices = java.util.Arrays.copyOf(
+            oldVertices,
+            oldVertices.length + primitive.vertices.length
+        );
+
+        System.arraycopy(
+            primitive.vertices, 0,
+            combinedVertices, oldVertices.length,
+            primitive.vertices.length
+        );
+
+        saveUndoState();
+        installMesh(combinedVertices, combinedIndices);
+        selectedVertex = -1;
+        selectedTriangle = -1;
+        return true;
+    }
+
+    public synchronized boolean extrudeSelectedTriangle(float distance) {
+        ObjModel current = model;
+        if (current == null || editableVertices == null) return false;
+
+        int face = selectedTriangle;
+        int[] oldIndices = current.triangleIndices;
+        float[] oldVertices = editableVertices;
+
+        if (face < 0 || face * 3 + 2 >= oldIndices.length) return false;
+
+        int offset = face * 3;
+        int a = oldIndices[offset];
+        int b = oldIndices[offset + 1];
+        int c = oldIndices[offset + 2];
+
+        int ao = a * 3;
+        int bo = b * 3;
+        int co = c * 3;
+
+        float ax = oldVertices[bo] - oldVertices[ao];
+        float ay = oldVertices[bo + 1] - oldVertices[ao + 1];
+        float az = oldVertices[bo + 2] - oldVertices[ao + 2];
+
+        float bx = oldVertices[co] - oldVertices[ao];
+        float by = oldVertices[co + 1] - oldVertices[ao + 1];
+        float bz = oldVertices[co + 2] - oldVertices[ao + 2];
+
+        float nx = ay * bz - az * by;
+        float ny = az * bx - ax * bz;
+        float nz = ax * by - ay * bx;
+
+        float length = (float)Math.sqrt(nx * nx + ny * ny + nz * nz);
+        if (length < 0.000001f) return false;
+
+        nx = nx / length * distance;
+        ny = ny / length * distance;
+        nz = nz / length * distance;
+
+        int base = oldVertices.length / 3;
+        float[] newVertices = java.util.Arrays.copyOf(
+            oldVertices, oldVertices.length + 9
+        );
+
+        int[] sourceIds = {a, b, c};
+        for (int i = 0; i < 3; i++) {
+            int from = sourceIds[i] * 3;
+            int to = oldVertices.length + i * 3;
+
+            newVertices[to] = oldVertices[from] + nx;
+            newVertices[to + 1] = oldVertices[from + 1] + ny;
+            newVertices[to + 2] = oldVertices[from + 2] + nz;
+        }
+
+        int[] extra = {
+            base, base + 1, base + 2,
+            a, b, base + 1,
+            a, base + 1, base,
+            b, c, base + 2,
+            b, base + 2, base + 1,
+            c, a, base,
+            c, base, base + 2
+        };
+
+        int[] newIndices = java.util.Arrays.copyOf(
+            oldIndices, oldIndices.length + extra.length
+        );
+        System.arraycopy(extra, 0, newIndices,
+            oldIndices.length, extra.length);
+
+        saveUndoState();
+        installMesh(newVertices, newIndices);
+        selectedTriangle = oldIndices.length / 3;
+        selectedVertex = -1;
+        return true;
+    }
+
+    public synchronized boolean bevelSelectedTriangle(float amount) {
+        ObjModel current = model;
+        if (current == null || editableVertices == null) return false;
+
+        int face = selectedTriangle;
+        int[] oldIndices = current.triangleIndices;
+        float[] oldVertices = editableVertices;
+
+        if (face < 0 || face * 3 + 2 >= oldIndices.length) return false;
+
+        amount = Math.max(0.01f, Math.min(0.45f, amount));
+
+        int offset = face * 3;
+        int a = oldIndices[offset];
+        int b = oldIndices[offset + 1];
+        int c = oldIndices[offset + 2];
+
+        int ao = a * 3;
+        int bo = b * 3;
+        int co = c * 3;
+
+        float cx = (oldVertices[ao] + oldVertices[bo] +
+            oldVertices[co]) / 3f;
+        float cy = (oldVertices[ao + 1] + oldVertices[bo + 1] +
+            oldVertices[co + 1]) / 3f;
+        float cz = (oldVertices[ao + 2] + oldVertices[bo + 2] +
+            oldVertices[co + 2]) / 3f;
+
+        int base = oldVertices.length / 3;
+        float[] newVertices = java.util.Arrays.copyOf(
+            oldVertices, oldVertices.length + 9
+        );
+
+        int[] sourceIds = {a, b, c};
+
+        for (int i = 0; i < 3; i++) {
+            int from = sourceIds[i] * 3;
+            int to = oldVertices.length + i * 3;
+
+            newVertices[to] = cx +
+                (oldVertices[from] - cx) * (1f - amount);
+            newVertices[to + 1] = cy +
+                (oldVertices[from + 1] - cy) * (1f - amount);
+            newVertices[to + 2] = cz +
+                (oldVertices[from + 2] - cz) * (1f - amount);
+        }
+
+        int[] newIndices = oldIndices.clone();
+
+        newIndices[offset] = base;
+        newIndices[offset + 1] = base + 1;
+        newIndices[offset + 2] = base + 2;
+
+        int[] extra = {
+            a, b, base + 1,
+            a, base + 1, base,
+            b, c, base + 2,
+            b, base + 2, base + 1,
+            c, a, base,
+            c, base, base + 2
+        };
+
+        int oldLength = newIndices.length;
+        newIndices = java.util.Arrays.copyOf(
+            newIndices, oldLength + extra.length
+        );
+        System.arraycopy(extra, 0, newIndices,
+            oldLength, extra.length);
+
+        saveUndoState();
+        installMesh(newVertices, newIndices);
+        selectedTriangle = face;
+        selectedVertex = -1;
+        return true;
+    }
+
     private void installMesh(float[] source, int[] indices) {
         ObjModel updated = ObjModel.fromMesh(source, indices, model);
 

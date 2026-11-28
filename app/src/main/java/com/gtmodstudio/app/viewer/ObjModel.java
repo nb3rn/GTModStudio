@@ -55,7 +55,7 @@ public class ObjModel {
             ObjModel template) {
 
         if (sourceVertices == null || triangleIndices == null ||
-                template == null || triangleIndices.length == 0 ||
+                triangleIndices.length == 0 ||
                 triangleIndices.length % 3 != 0) {
             throw new IllegalArgumentException("Invalid editable mesh.");
         }
@@ -113,10 +113,10 @@ public class ObjModel {
             generatedNormals,
             sourceVertices.clone(),
             triangleIndices.clone(),
-            template.centerX,
-            template.centerY,
-            template.centerZ,
-            template.scale
+            template == null ? 0f : template.centerX,
+            template == null ? 0f : template.centerY,
+            template == null ? 0f : template.centerZ,
+            template == null ? 1f : template.scale
         );
     }
 
