@@ -11,6 +11,9 @@ import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
+import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
+import android.view.GestureDetector;
 import android.widget.*;
 
 import java.io.InputStream;
@@ -29,6 +32,11 @@ public class TextureEditorActivity extends Activity {
     private TextView empty, info;
     private float zoom = 1f;
     private int rotation = 0;
+    private final Matrix imageMatrix = new Matrix();
+    private ScaleGestureDetector scaleDetector;
+    private GestureDetector gestureDetector;
+    private float lastX, lastY;
+    private float baseScale = 1f;
 
     int dp(float v) {
         return (int)(v * getResources().getDisplayMetrics().density);
@@ -83,7 +91,8 @@ public class TextureEditorActivity extends Activity {
         root.addView(preview,pp);
 
         image = new ImageView(this);
-        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setScaleType(ImageView.ScaleType.MATRIX);
+        setupTouchControls();
         preview.addView(image,new FrameLayout.LayoutParams(-1,-1));
         image.setVisibility(View.GONE);
 
@@ -167,9 +176,9 @@ public class TextureEditorActivity extends Activity {
 
                 bitmap = loaded;
                 rotation = 0;
-                resetZoom();
 
                 image.setImageBitmap(bitmap);
+                image.post(() -> fitImage());
                 image.setVisibility(View.VISIBLE);
                 empty.setVisibility(View.GONE);
 
@@ -188,19 +197,114 @@ public class TextureEditorActivity extends Activity {
         if(request == SAVE) writeImage(uri);
     }
 
+    void setupTouchControls() {
+        scaleDetector = new ScaleGestureDetector(this,
+            new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                @Override
+                public boolean onScale(ScaleGestureDetector detector) {
+                    applyScale(detector.getScaleFactor(),
+                        detector.getFocusX(), detector.getFocusY());
+                    return true;
+                }
+            });
+
+        gestureDetector = new GestureDetector(this,
+            new GestureDetector.SimpleOnGestureListener() {
+                @Override
+                public boolean onDoubleTap(MotionEvent e) {
+                    fitImage();
+                    return true;
+                }
+            });
+
+        image.setOnTouchListener((v, event) -> {
+            scaleDetector.onTouchEvent(event);
+            gestureDetector.onTouchEvent(event);
+
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    lastX = event.getX();
+                    lastY = event.getY();
+                    break;
+
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    lastX = event.getX(0);
+                    lastY = event.getY(0);
+                    break;
+
+                case MotionEvent.ACTION_MOVE:
+                    if (event.getPointerCount() == 1 &&
+                        !scaleDetector.isInProgress()) {
+                        float x = event.getX();
+                        float y = event.getY();
+
+                        imageMatrix.postTranslate(
+                            x - lastX, y - lastY);
+                        image.setImageMatrix(imageMatrix);
+
+                        lastX = x;
+                        lastY = y;
+                    }
+                    break;
+
+                case MotionEvent.ACTION_POINTER_UP: {
+                    int remaining = event.getActionIndex() == 0 ? 1 : 0;
+                    if (remaining < event.getPointerCount()) {
+                        lastX = event.getX(remaining);
+                        lastY = event.getY(remaining);
+                    }
+                    break;
+                }
+
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    break;
+            }
+            return true;
+        });
+    }
+
+    void applyScale(float factor, float focusX, float focusY) {
+        if (bitmap == null) return;
+
+        float[] values = new float[9];
+        imageMatrix.getValues(values);
+        float current = values[Matrix.MSCALE_X];
+
+        float target = Math.max(baseScale * 0.5f,
+            Math.min(baseScale * 8f, current * factor));
+
+        float adjusted = target / current;
+        imageMatrix.postScale(adjusted, adjusted, focusX, focusY);
+        image.setImageMatrix(imageMatrix);
+    }
+
+    void fitImage() {
+        if (bitmap == null || image.getWidth() == 0 ||
+            image.getHeight() == 0) return;
+
+        float sx = (float) image.getWidth() / bitmap.getWidth();
+        float sy = (float) image.getHeight() / bitmap.getHeight();
+        baseScale = Math.min(sx, sy);
+
+        float dx = (image.getWidth() - bitmap.getWidth() * baseScale) / 2f;
+        float dy = (image.getHeight() - bitmap.getHeight() * baseScale) / 2f;
+
+        imageMatrix.reset();
+        imageMatrix.setScale(baseScale, baseScale);
+        imageMatrix.postTranslate(dx, dy);
+        image.setImageMatrix(imageMatrix);
+        zoom = 1f;
+    }
+
     void changeZoom(float factor) {
-        if(bitmap == null) return;
-        zoom = Math.max(0.25f,Math.min(5f,zoom*factor));
-        image.setScaleX(zoom);
-        image.setScaleY(zoom);
+        if (bitmap == null) return;
+        applyScale(factor, image.getWidth() / 2f,
+            image.getHeight() / 2f);
     }
 
     void resetZoom() {
-        zoom = 1f;
-        if(image != null) {
-            image.setScaleX(1f);
-            image.setScaleY(1f);
-        }
+        fitImage();
     }
 
     void rotateImage() {
@@ -219,7 +323,7 @@ public class TextureEditorActivity extends Activity {
         bitmap = rotated;
         rotation = (rotation+90)%360;
         image.setImageBitmap(bitmap);
-        resetZoom();
+        image.post(() -> fitImage());
 
         info.setText(bitmap.getWidth()+" × "+
             bitmap.getHeight()+" px • Rotated "+rotation+"°");
