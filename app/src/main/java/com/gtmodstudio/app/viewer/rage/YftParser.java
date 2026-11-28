@@ -16,13 +16,21 @@ public final class YftParser {
     public static YftModel parseModel(Rsc7Resource resource)
             throws IOException {
 
-        List<YftMesh> meshes = parse(resource);
         YftSkeleton skeleton = YftSkeletonParser.parse(resource);
+        List<YftMesh> meshes = parse(
+                resource, skeleton.getBoneCount());
 
         return new YftModel(meshes, skeleton);
     }
 
     public static List<YftMesh> parse(Rsc7Resource resource)
+            throws IOException {
+        YftSkeleton skeleton = YftSkeletonParser.parse(resource);
+        return parse(resource, skeleton.getBoneCount());
+    }
+
+    private static List<YftMesh> parse(
+            Rsc7Resource resource, int boneCount)
             throws IOException {
 
         if (resource == null ||
@@ -88,7 +96,7 @@ public final class YftParser {
                     vertexData < 0 || indexData < 0 ||
                     vertexCount == 0 || indexCount == 0 ||
                     indexCount % 3 != 0 ||
-                    vertexCount > Integer.MAX_VALUE / 3 ||
+                    vertexCount > Integer.MAX_VALUE / 4 ||
                     indexCount > Integer.MAX_VALUE) {
                 continue;
             }
@@ -105,6 +113,12 @@ public final class YftParser {
 
             float[] vertices =
                     new float[(int) vertexCount * 3];
+
+            byte[] boneIndices = stride >= 20
+                    ? new byte[(int) vertexCount * 4] : null;
+            byte[] boneWeights = stride >= 20
+                    ? new byte[(int) vertexCount * 4] : null;
+            boolean skinValid = stride >= 20;
 
             ByteBuffer buffer = ByteBuffer.wrap(data)
                     .order(ByteOrder.LITTLE_ENDIAN);
@@ -128,6 +142,35 @@ public final class YftParser {
                 vertices[i * 3] = x;
                 vertices[i * 3 + 1] = y;
                 vertices[i * 3 + 2] = z;
+
+                if (skinValid) {
+                    int weightSum = 0;
+                    int active = 0;
+
+                    for (int j = 0; j < 4; j++) {
+                        int weight = data[offset + 12 + j] & 255;
+                        int bone = data[offset + 16 + j] & 255;
+                        int attribute = i * 4 + j;
+
+                        boneWeights[attribute] =
+                                data[offset + 12 + j];
+                        boneIndices[attribute] =
+                                data[offset + 16 + j];
+
+                        weightSum += weight;
+
+                        if (weight > 0) {
+                            active++;
+                            if (bone >= boneCount) {
+                                skinValid = false;
+                            }
+                        }
+                    }
+
+                    if (weightSum != 255 || active == 0) {
+                        skinValid = false;
+                    }
+                }
             }
 
             if (!valid) {
@@ -152,7 +195,12 @@ public final class YftParser {
                 continue;
             }
 
-            meshes.add(new YftMesh(vertices, indices, stride));
+            meshes.add(new YftMesh(
+                    vertices,
+                    indices,
+                    stride,
+                    skinValid ? boneIndices : null,
+                    skinValid ? boneWeights : null));
         }
 
         if (meshes.isEmpty()) {

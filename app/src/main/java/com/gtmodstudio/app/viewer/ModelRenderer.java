@@ -1,5 +1,11 @@
 package com.gtmodstudio.app.viewer;
 
+import com.gtmodstudio.app.viewer.rage.YftModel;
+import com.gtmodstudio.app.viewer.rage.YftBone;
+import com.gtmodstudio.app.viewer.rage.YftSkeleton;
+import com.gtmodstudio.app.viewer.rage.YftMesh;
+import com.gtmodstudio.app.viewer.rage.YftModelConverter;
+
 import android.opengl.GLES20;
 import android.opengl.GLSurfaceView;
 import android.opengl.Matrix;
@@ -21,6 +27,77 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
     private volatile ObjModel model;
     private volatile float[] editableVertices;
     private volatile MeshBuffers meshBuffers;
+
+    private volatile ArrayList<YftMeshState> yftMeshStates;
+    private volatile int selectedYftMesh = -1;
+    private volatile YftSkeleton yftSkeleton;
+    private volatile ArrayList<YftBoneState> yftBoneStates;
+    private volatile int selectedYftBone = -1;
+    private volatile FloatBuffer yftBoneMarkers;
+
+    private static final class YftMeshState {
+        final int index;
+        final int vertexStart;
+        final int vertexCount;
+        final int triangleStart;
+        final int triangleCount;
+        final int[] triangleBones;
+        volatile boolean visible = true;
+        volatile boolean deleted = false;
+        volatile float offsetX = 0f;
+        volatile float offsetY = 0f;
+        volatile float offsetZ = 0f;
+
+        YftMeshState(int index, int vertexStart, int vertexCount,
+                     int triangleStart, int triangleCount,
+                     int[] triangleBones) {
+            this.index = index;
+            this.vertexStart = vertexStart;
+            this.vertexCount = vertexCount;
+            this.triangleStart = triangleStart;
+            this.triangleCount = triangleCount;
+            this.triangleBones = triangleBones;
+        }
+    }
+
+    private static final class YftBoneState {
+        final int index;
+        final YftBone bone;
+        volatile boolean visible = true;
+        volatile boolean deleted = false;
+        volatile float offsetX = 0f;
+        volatile float offsetY = 0f;
+        volatile float offsetZ = 0f;
+        volatile boolean hasMarker = false;
+
+        YftBoneState(int index, YftBone bone) {
+            this.index = index;
+            this.bone = bone;
+        }
+    }
+
+    private static int getYftVertexBone(YftMesh mesh, int vertex) {
+        if (mesh == null || !mesh.hasSkinning() ||
+                vertex < 0 || vertex >= mesh.getVertexCount()) {
+            return -1;
+        }
+
+        int base = vertex * 4;
+        int found = -1;
+        int active = 0;
+
+        for (int i = 0; i < 4; i++) {
+            if ((mesh.boneWeights[base + i] & 255) == 0) {
+                continue;
+            }
+
+            found++;
+            active = mesh.boneIndices[base + i] & 255;
+            if (found > 0) return -1;
+        }
+
+        return found == 0 ? -1 : active;
+    }
 
     private static final class MeshBuffers {
         final ObjModel model;
@@ -53,12 +130,14 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
     private int program;
     private int positionHandle, normalHandle;
     private int mvpHandle, colorHandle, lightHandle;
+    private int pointSizeHandle;
 
     private final float[] projection = new float[16];
     private final float[] view = new float[16];
     private final float[] modelMatrix = new float[16];
     private final float[] vp = new float[16];
     private final float[] mvp = new float[16];
+    private final float[] meshMvp = new float[16];
 
     private volatile float rotationX = -15f;
     private volatile float rotationY = 25f;
@@ -85,13 +164,14 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
     private final String vertexShader =
         "uniform mat4 uMVP;" +
+        "uniform float uPointSize;" +
         "attribute vec3 aPosition;" +
         "attribute vec3 aNormal;" +
         "varying vec3 vNormal;" +
         "void main() {" +
         "vNormal = aNormal;" +
         "gl_Position = uMVP * vec4(aPosition, 1.0);" +
-        "gl_PointSize = 18.0;" +
+        "gl_PointSize = uPointSize;" +
         "}";
 
     private final String fragmentShader =
@@ -111,6 +191,13 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
     public synchronized void setModel(ObjModel newModel) {
         if (newModel == null) return;
+
+        yftMeshStates = null;
+        selectedYftMesh = -1;
+        yftSkeleton = null;
+        yftBoneStates = null;
+        selectedYftBone = -1;
+        yftBoneMarkers = null;
 
         float[] points = newModel.sourceVertices.clone();
 
@@ -139,6 +226,391 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         selectedVertices.clear();
         selectedTriangles.clear();
         undoStack.clear();
+    }
+
+    public synchronized void setYftModel(YftModel yft)
+            throws java.io.IOException {
+        if (yft == null || yft.meshes == null || yft.meshes.isEmpty()) {
+            throw new java.io.IOException("YFT has no meshes.");
+        }
+
+        for (YftMesh mesh : yft.meshes) {
+            if (mesh == null) {
+                throw new java.io.IOException("YFT contains an empty mesh.");
+            }
+        }
+
+        ObjModel combined = YftModelConverter.toObjModel(yft);
+        setModel(combined);
+
+        ArrayList<YftMeshState> states = new ArrayList<>();
+        int vertexStart = 0;
+        int triangleStart = 0;
+
+        for (int i = 0; i < yft.meshes.size(); i++) {
+            YftMesh mesh = yft.meshes.get(i);
+
+            int[] triangleBones = new int[mesh.getTriangleCount()];
+            java.util.Arrays.fill(triangleBones, -1);
+
+            if (mesh.hasSkinning()) {
+                for (int t = 0; t < mesh.getTriangleCount(); t++) {
+                    int indexOffset = t * 3;
+
+                    int a = getYftVertexBone(
+                        mesh, mesh.indices[indexOffset]);
+                    int b = getYftVertexBone(
+                        mesh, mesh.indices[indexOffset + 1]);
+                    int c = getYftVertexBone(
+                        mesh, mesh.indices[indexOffset + 2]);
+
+                    if (a >= 0 && a == b && b == c) {
+                        triangleBones[t] = a;
+                    }
+                }
+            }
+
+            states.add(new YftMeshState(
+                i,
+                vertexStart,
+                mesh.getVertexCount(),
+                triangleStart,
+                mesh.getTriangleCount(),
+                triangleBones
+            ));
+
+            vertexStart += mesh.getVertexCount();
+            triangleStart += mesh.getTriangleCount();
+        }
+
+        yftMeshStates = states;
+        selectedYftMesh = states.isEmpty() ? -1 : 0;
+
+        yftSkeleton = yft.skeleton;
+        ArrayList<YftBoneState> boneStates = new ArrayList<>();
+
+        if (yft.skeleton != null) {
+            for (int i = 0; i < yft.skeleton.getBoneCount(); i++) {
+                boneStates.add(new YftBoneState(
+                    i, yft.skeleton.getBone(i)));
+            }
+        }
+
+        // Calculate each bone marker from its actual skinned vertices.
+        float[] sums = new float[boneStates.size() * 3];
+        int[] counts = new int[boneStates.size()];
+        float[] source = combined.sourceVertices;
+
+        int sourceVertexStart = 0;
+        for (YftMesh mesh : yft.meshes) {
+            if (mesh.hasSkinning()) {
+                for (int v = 0; v < mesh.getVertexCount(); v++) {
+                    int bone = getYftVertexBone(mesh, v);
+
+                    if (bone < 0 || bone >= boneStates.size()) {
+                        continue;
+                    }
+
+                    int sourceOffset = (sourceVertexStart + v) * 3;
+                    if (sourceOffset < 0 ||
+                            sourceOffset + 2 >= source.length) {
+                        continue;
+                    }
+
+                    int sumOffset = bone * 3;
+                    sums[sumOffset] += source[sourceOffset];
+                    sums[sumOffset + 1] += source[sourceOffset + 1];
+                    sums[sumOffset + 2] += source[sourceOffset + 2];
+                    counts[bone]++;
+                }
+            }
+
+            sourceVertexStart += mesh.getVertexCount();
+        }
+
+        float[] markerPositions = new float[boneStates.size() * 3];
+
+        for (int i = 0; i < boneStates.size(); i++) {
+            if (counts[i] <= 0) continue;
+
+            int offset = i * 3;
+            float x = sums[offset] / counts[i];
+            float y = sums[offset + 1] / counts[i];
+            float z = sums[offset + 2] / counts[i];
+
+            if (!Float.isFinite(x) ||
+                    !Float.isFinite(y) ||
+                    !Float.isFinite(z)) {
+                continue;
+            }
+
+            markerPositions[offset] = x;
+            markerPositions[offset + 1] = y;
+            markerPositions[offset + 2] = z;
+            boneStates.get(i).hasMarker = true;
+        }
+
+        yftBoneMarkers = boneStates.isEmpty()
+            ? null : createBuffer(markerPositions);
+
+        yftBoneStates = boneStates;
+        selectedYftBone = boneStates.isEmpty() ? -1 : 0;
+    }
+
+    public synchronized int getYftMeshCount() {
+        return yftMeshStates == null ? 0 : yftMeshStates.size();
+    }
+
+    public synchronized int getSelectedYftMesh() {
+        return selectedYftMesh;
+    }
+
+    public synchronized boolean selectYftMesh(int index) {
+        ArrayList<YftMeshState> states = yftMeshStates;
+        if (states == null || index < 0 || index >= states.size()) {
+            return false;
+        }
+
+        YftMeshState state = states.get(index);
+        if (state.deleted || !state.visible) return false;
+
+        selectedYftMesh = index;
+        selectedVertex = -1;
+        selectedTriangle = -1;
+        selectedVertices.clear();
+        selectedTriangles.clear();
+        return true;
+    }
+    public synchronized int getYftBoneCount() {
+        ArrayList<YftBoneState> states = yftBoneStates;
+        return states == null ? 0 : states.size();
+    }
+
+    public synchronized int getSelectedYftBone() {
+        return selectedYftBone;
+    }
+
+    public synchronized String getYftBoneName(int index) {
+        ArrayList<YftBoneState> states = yftBoneStates;
+        if (states == null || index < 0 || index >= states.size()) {
+            return "";
+        }
+        return states.get(index).bone.name;
+    }
+
+    public synchronized String getYftBoneParentName(int index) {
+        ArrayList<YftBoneState> states = yftBoneStates;
+        if (states == null || index < 0 || index >= states.size()) {
+            return "";
+        }
+
+        YftBone bone = states.get(index).bone;
+        int parent = bone.parentIndex;
+        return parent < 0 || parent >= states.size()
+            ? "ROOT" : states.get(parent).bone.name;
+    }
+
+    public synchronized boolean selectYftBone(int index) {
+        ArrayList<YftBoneState> states = yftBoneStates;
+        if (states == null || index < 0 || index >= states.size()) {
+            return false;
+        }
+
+        YftBoneState state = states.get(index);
+        if (state.deleted || !state.visible) return false;
+
+        selectedYftBone = index;
+        return true;
+    }
+
+    public synchronized boolean isYftBoneVisible(int index) {
+        ArrayList<YftBoneState> states = yftBoneStates;
+        return states != null && index >= 0 && index < states.size()
+            && states.get(index).visible && !states.get(index).deleted;
+    }
+
+    public synchronized boolean isYftBoneDeleted(int index) {
+        ArrayList<YftBoneState> states = yftBoneStates;
+        return states != null && index >= 0 && index < states.size()
+            && states.get(index).deleted;
+    }
+
+    public synchronized boolean setYftBoneVisible(
+            int index, boolean visible) {
+        ArrayList<YftBoneState> states = yftBoneStates;
+        if (states == null || index < 0 || index >= states.size()) {
+            return false;
+        }
+
+        YftBoneState state = states.get(index);
+        if (state.deleted) return false;
+
+        state.visible = visible;
+        if (!visible && selectedYftBone == index) {
+            selectedYftBone = -1;
+        }
+        return true;
+    }
+
+    public synchronized boolean deleteSelectedYftBone() {
+        ArrayList<YftBoneState> states = yftBoneStates;
+        int index = selectedYftBone;
+
+        if (states == null || index < 0 || index >= states.size()) {
+            return false;
+        }
+
+        YftBoneState state = states.get(index);
+        if (state.deleted) return false;
+
+        state.deleted = true;
+        state.visible = false;
+        selectedYftBone = -1;
+
+        for (YftBoneState next : states) {
+            if (!next.deleted && next.visible) {
+                selectedYftBone = next.index;
+                break;
+            }
+        }
+        return true;
+    }
+
+    public synchronized boolean moveSelectedYftBone(
+            float dx, float dy, float dz) {
+        ArrayList<YftBoneState> states = yftBoneStates;
+        int index = selectedYftBone;
+
+        if (states == null || index < 0 || index >= states.size()) {
+            return false;
+        }
+
+        YftBoneState state = states.get(index);
+        if (state.deleted || !state.visible ||
+                !Float.isFinite(dx) ||
+                !Float.isFinite(dy) ||
+                !Float.isFinite(dz)) {
+            return false;
+        }
+
+        state.offsetX += dx;
+        state.offsetY += dy;
+        state.offsetZ += dz;
+        return true;
+    }
+
+    public synchronized boolean moveSelectedYftMesh(float dx, float dy, float dz) {
+        ArrayList<YftMeshState> states = yftMeshStates;
+        int index = selectedYftMesh;
+        if (states == null || index < 0 || index >= states.size()) return false;
+
+        YftMeshState state = states.get(index);
+        if (state.deleted || !state.visible) return false;
+        if (!Float.isFinite(dx) || !Float.isFinite(dy) || !Float.isFinite(dz)) return false;
+
+        state.offsetX += dx;
+        state.offsetY += dy;
+        state.offsetZ += dz;
+        return true;
+    }
+
+    private void useYftMeshMatrix(YftMeshState state) {
+        useYftMeshMatrix(state, null);
+    }
+
+    private void useYftMeshMatrix(
+            YftMeshState state, YftBoneState bone) {
+        System.arraycopy(mvp, 0, meshMvp, 0, 16);
+
+        Matrix.translateM(
+            meshMvp, 0,
+            state.offsetX, state.offsetY, state.offsetZ
+        );
+
+        if (bone != null) {
+            Matrix.translateM(
+                meshMvp, 0,
+                bone.offsetX, bone.offsetY, bone.offsetZ
+            );
+        }
+
+        GLES20.glUniformMatrix4fv(mvpHandle, 1, false, meshMvp, 0);
+    }
+
+    private void drawYftRange(
+            int first, int count, boolean wireframe) {
+        if (count <= 0) return;
+
+        if (wireframe) {
+            for (int v = first; v < first + count; v += 3) {
+                GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, v, 3);
+            }
+        } else {
+            GLES20.glDrawArrays(
+                GLES20.GL_TRIANGLES, first, count
+            );
+        }
+    }
+
+
+
+    public synchronized boolean isYftMeshDeleted(int index) {
+
+        ArrayList<YftMeshState> states = yftMeshStates;
+        return states != null && index >= 0 && index < states.size()
+            && states.get(index).deleted;
+    }
+
+    public synchronized boolean isYftMeshVisible(int index) {
+        ArrayList<YftMeshState> states = yftMeshStates;
+        return states != null && index >= 0 && index < states.size()
+            && states.get(index).visible && !states.get(index).deleted;
+    }
+
+    public synchronized boolean setYftMeshVisible(
+            int index, boolean visible) {
+        ArrayList<YftMeshState> states = yftMeshStates;
+        if (states == null || index < 0 || index >= states.size()) {
+            return false;
+        }
+
+        YftMeshState state = states.get(index);
+        if (state.deleted) return false;
+
+        state.visible = visible;
+
+        if (!visible && selectedYftMesh == index) {
+            selectedYftMesh = -1;
+            selectedVertex = -1;
+            selectedTriangle = -1;
+            selectedVertices.clear();
+            selectedTriangles.clear();
+        }
+        return true;
+    }
+
+    public synchronized boolean deleteSelectedYftMesh() {
+        ArrayList<YftMeshState> states = yftMeshStates;
+        int index = selectedYftMesh;
+
+        if (states == null || index < 0 || index >= states.size()) {
+            return false;
+        }
+
+        YftMeshState state = states.get(index);
+        if (state.deleted) return false;
+
+        state.deleted = true;
+        state.visible = false;
+        selectedYftMesh = -1;
+
+        for (YftMeshState next : states) {
+            if (!next.deleted && next.visible) {
+                selectedYftMesh = next.index;
+                break;
+            }
+        }
+        return true;
     }
 
     private FloatBuffer createBuffer(float[] data) {
@@ -201,6 +673,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         mvpHandle = GLES20.glGetUniformLocation(program, "uMVP");
         colorHandle = GLES20.glGetUniformLocation(program, "uColor");
         lightHandle = GLES20.glGetUniformLocation(program, "uLight");
+        pointSizeHandle = GLES20.glGetUniformLocation(program, "uPointSize");
 
         GLES20.glDeleteShader(vertex);
         GLES20.glDeleteShader(fragment);
@@ -373,6 +846,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
         GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
         GLES20.glUniform3f(lightHandle, -0.4f, 0.7f, 1f);
+        GLES20.glUniform1f(pointSizeHandle, 18f);
 
         vertices.position(0);
         normals.position(0);
@@ -392,19 +866,93 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
         GLES20.glUniform4f(colorHandle, 0.72f, 0.82f, 0.9f, 1f);
 
-        if (wireframe) {
-            GLES20.glDisable(GLES20.GL_CULL_FACE);
-            GLES20.glLineWidth(1.5f);
+        ArrayList<YftMeshState> yftStates = yftMeshStates;
 
-            for (int i = 0; i < currentModel.vertexCount; i += 3) {
-                GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, i, 3);
+        if (yftStates == null) {
+            if (wireframe) {
+                GLES20.glDisable(GLES20.GL_CULL_FACE);
+                GLES20.glLineWidth(1.5f);
+
+                for (int i = 0; i < currentModel.vertexCount; i += 3) {
+                    GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, i, 3);
+                }
+
+                GLES20.glEnable(GLES20.GL_CULL_FACE);
+            } else {
+                GLES20.glDrawArrays(
+                    GLES20.GL_TRIANGLES, 0, currentModel.vertexCount
+                );
+            }
+        } else {
+            if (wireframe) {
+                GLES20.glDisable(GLES20.GL_CULL_FACE);
+                GLES20.glLineWidth(1.5f);
             }
 
-            GLES20.glEnable(GLES20.GL_CULL_FACE);
-        } else {
-            GLES20.glDrawArrays(
-                GLES20.GL_TRIANGLES, 0, currentModel.vertexCount
-            );
+            for (YftMeshState state : yftStates) {
+                if (!state.visible || state.deleted) continue;
+
+                ArrayList<YftBoneState> bones = yftBoneStates;
+                int runStart = -1;
+                int runBone = -1;
+
+                for (int t = 0; t <= state.triangleCount; t++) {
+                    int boneIndex = t < state.triangleCount
+                        ? state.triangleBones[t] : -2;
+
+                    boolean draw = t < state.triangleCount;
+                    YftBoneState bone = null;
+
+                    if (draw && boneIndex >= 0) {
+                        if (bones == null || boneIndex >= bones.size()) {
+                            boneIndex = -1;
+                        } else {
+                            bone = bones.get(boneIndex);
+                            draw = bone.visible && !bone.deleted;
+                        }
+                    }
+
+                    int groupBone = boneIndex >= 0 ? boneIndex : -1;
+
+                    if (draw && runStart < 0) {
+                        runStart = t;
+                        runBone = groupBone;
+                    } else if (draw && runBone != groupBone) {
+                        int first = (state.triangleStart + runStart) * 3;
+                        int count = (t - runStart) * 3;
+
+                        YftBoneState runState =
+                            runBone >= 0 && bones != null &&
+                            runBone < bones.size()
+                                ? bones.get(runBone) : null;
+
+                        useYftMeshMatrix(state, runState);
+                        drawYftRange(first, count, wireframe);
+
+                        runStart = t;
+                        runBone = groupBone;
+                    } else if (!draw && runStart >= 0) {
+                        int first = (state.triangleStart + runStart) * 3;
+                        int count = (t - runStart) * 3;
+
+                        YftBoneState runState =
+                            runBone >= 0 && bones != null &&
+                            runBone < bones.size()
+                                ? bones.get(runBone) : null;
+
+                        useYftMeshMatrix(state, runState);
+                        drawYftRange(first, count, wireframe);
+
+                        runStart = -1;
+                        runBone = -1;
+                    }
+                }
+            }
+
+            if (wireframe) {
+                GLES20.glEnable(GLES20.GL_CULL_FACE);
+            }
+            GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
         }
 
         ArrayList<Integer> faceSnapshot;
@@ -416,7 +964,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             faceSnapshot.add(selectedTriangle);
         }
 
-        if (editMode) {
+        if (editMode && yftStates == null) {
             for (int face : faceSnapshot) {
                 if (face < 0 ||
                     face >= currentModel.triangleIndices.length / 3) {
@@ -461,9 +1009,23 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
                 false, 0, points
             );
 
-            GLES20.glDrawArrays(
-                GLES20.GL_POINTS, 0, currentModel.sourceVertexCount
-            );
+            if (yftStates == null) {
+                GLES20.glDrawArrays(
+                    GLES20.GL_POINTS, 0, currentModel.sourceVertexCount
+                );
+            } else {
+                for (YftMeshState state : yftStates) {
+                    if (!state.visible || state.deleted) continue;
+
+                    useYftMeshMatrix(state);
+                      GLES20.glDrawArrays(
+                        GLES20.GL_POINTS,
+                        state.vertexStart,
+                        state.vertexCount
+                    );
+                }
+                  GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
+            }
 
             // Highlight every selected vertex.
             ArrayList<Integer> vertexSnapshot;
@@ -479,7 +1041,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
                 colorHandle, 1f, 0.12f, 0.12f, 1f
             );
 
-            for (int selected : vertexSnapshot) {
+            for (int selected : (yftStates == null ? vertexSnapshot : java.util.Collections.<Integer>emptyList())) {
                 if (selected < 0 ||
                     selected >= currentModel.sourceVertexCount) {
                     continue;
@@ -494,6 +1056,59 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             }
 
             points.position(0);
+            GLES20.glEnableVertexAttribArray(normalHandle);
+            GLES20.glEnable(GLES20.GL_DEPTH_TEST);
+        }
+
+        // Draw bone markers above the model.
+        FloatBuffer markerBuffer = yftBoneMarkers;
+        ArrayList<YftBoneState> markerStates = yftBoneStates;
+
+        if (markerBuffer != null && markerStates != null) {
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+            GLES20.glDisableVertexAttribArray(normalHandle);
+            GLES20.glVertexAttrib3f(normalHandle, 0f, 0f, 1f);
+
+            for (int i = 0; i < markerStates.size(); i++) {
+                YftBoneState bone = markerStates.get(i);
+
+                if (!bone.hasMarker || !bone.visible || bone.deleted) {
+                    continue;
+                }
+
+                System.arraycopy(mvp, 0, meshMvp, 0, 16);
+                Matrix.translateM(
+                    meshMvp, 0,
+                    bone.offsetX, bone.offsetY, bone.offsetZ
+                );
+
+                GLES20.glUniformMatrix4fv(
+                    mvpHandle, 1, false, meshMvp, 0
+                );
+
+                if (bone.index == selectedYftBone) {
+                    GLES20.glUniform4f(
+                        colorHandle, 1f, 0.48f, 0.05f, 1f
+                    );
+                    GLES20.glUniform1f(pointSizeHandle, 14f);
+                } else {
+                    GLES20.glUniform4f(
+                        colorHandle, 1f, 0.82f, 0.08f, 1f
+                    );
+                    GLES20.glUniform1f(pointSizeHandle, 9f);
+                }
+
+                markerBuffer.position(i * 3);
+                GLES20.glVertexAttribPointer(
+                    positionHandle, 3, GLES20.GL_FLOAT,
+                    false, 0, markerBuffer
+                );
+                GLES20.glDrawArrays(GLES20.GL_POINTS, 0, 1);
+            }
+
+            markerBuffer.position(0);
+            GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
+            GLES20.glUniform1f(pointSizeHandle, 18f);
             GLES20.glEnableVertexAttribArray(normalHandle);
             GLES20.glEnable(GLES20.GL_DEPTH_TEST);
         }

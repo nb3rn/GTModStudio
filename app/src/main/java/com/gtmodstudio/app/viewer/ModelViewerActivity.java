@@ -12,6 +12,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.FrameLayout;
@@ -52,6 +53,9 @@ public class ModelViewerActivity extends Activity {
     private float lastPinchMidY = 0f;
     private TextView hint;
     private TextView xyzReadout;
+    private FrameLayout yftPanel;
+    private LinearLayout yftMeshRows;
+    private Button yftPanelToggle;
     private GizmoOverlay gizmoOverlay;
     private boolean vertexDragUndoSaved = false;
     private boolean triangleDragUndoSaved = false;
@@ -63,6 +67,198 @@ public class ModelViewerActivity extends Activity {
         super.onCreate(savedInstanceState);
         buildUI();
         loadSelectedProject();
+    }
+
+    private void refreshYftMeshPanel() {
+        if (yftMeshRows == null || renderer == null) return;
+
+        yftMeshRows.removeAllViews();
+
+        TextView meshTitle = text("MESHES", 11, green);
+        yftMeshRows.addView(meshTitle,
+            new LinearLayout.LayoutParams(-1, dp(34)));
+
+        int count = renderer.getYftMeshCount();
+
+        for (int i = 0; i < count; i++) {
+            final int meshIndex = i;
+
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(dp(2), 0, dp(2), 0);
+
+            CheckBox visible = new CheckBox(this);
+            visible.setButtonTintList(
+                android.content.res.ColorStateList.valueOf(green));
+            visible.setText(String.format(Locale.US, "%02d", i + 1));
+            visible.setTextColor(Color.WHITE);
+            visible.setTextSize(11);
+            visible.setChecked(renderer.isYftMeshVisible(i));
+            visible.setEnabled(!renderer.isYftMeshDeleted(i));
+            visible.setOnCheckedChangeListener((buttonView, checked) -> {
+                if (renderer.setYftMeshVisible(meshIndex, checked)) {
+                    refreshYftMeshPanel();
+                    glView.requestRender();
+                }
+            });
+
+            Button select = button("MESH " +
+                String.format(Locale.US, "%02d", i + 1));
+            select.setTextSize(10);
+            select.setPadding(dp(2), 0, dp(2), 0);
+            select.setOnClickListener(v -> {
+                if (renderer.selectYftMesh(meshIndex)) {
+                    hint.setText("Selected YFT mesh " + (meshIndex + 1));
+                    refreshYftMeshPanel();
+                    glView.requestRender();
+                } else {
+                    Toast.makeText(this, "Mesh is hidden or deleted.",
+                        Toast.LENGTH_SHORT).show();
+                }
+            });
+
+            row.addView(visible,
+                new LinearLayout.LayoutParams(dp(58), dp(42)));
+            row.addView(select,
+                new LinearLayout.LayoutParams(0, dp(42), 1));
+            yftMeshRows.addView(row,
+                new LinearLayout.LayoutParams(-1, dp(42)));
+
+            if (renderer.getSelectedYftMesh() == i) {
+                row.setBackgroundColor(Color.rgb(35, 65, 75));
+            }
+        }
+
+        TextView boneTitle = text("BONES", 11, green);
+        yftMeshRows.addView(boneTitle,
+            new LinearLayout.LayoutParams(-1, dp(38)));
+
+        Button deleteBone = button("DELETE SELECTED BONE");
+        deleteBone.setTextSize(10);
+        yftMeshRows.addView(deleteBone,
+            new LinearLayout.LayoutParams(-1, dp(42)));
+
+        deleteBone.setOnClickListener(v -> {
+            if (renderer.deleteSelectedYftBone()) {
+                refreshYftMeshPanel();
+                glView.requestRender();
+                hint.setText("Bone deleted for this viewer session only");
+            } else {
+                Toast.makeText(this, "Select a visible bone first.",
+                    Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        TextView boneMoveLabel =
+            text("MOVE SELECTED BONE (STEP 0.05)", 9, green);
+        yftMeshRows.addView(boneMoveLabel,
+            new LinearLayout.LayoutParams(-1, dp(30)));
+
+        for (int axis = 0; axis < 3; axis++) {
+            final int axisIndex = axis;
+            String axisName = axis == 0 ? "X" : axis == 1 ? "Y" : "Z";
+
+            LinearLayout moveRow = new LinearLayout(this);
+            moveRow.setGravity(Gravity.CENTER_VERTICAL);
+            moveRow.setOrientation(LinearLayout.HORIZONTAL);
+
+            Button minus = button(axisName + " -");
+            minus.setTextSize(10);
+            moveRow.addView(minus,
+                new LinearLayout.LayoutParams(0, dp(38), 1));
+
+            Button plus = button(axisName + " +");
+            plus.setTextSize(10);
+            moveRow.addView(plus,
+                new LinearLayout.LayoutParams(0, dp(38), 1));
+
+            minus.setOnClickListener(v -> {
+                float step = -0.05f;
+                if (renderer.moveSelectedYftBone(
+                        axisIndex == 0 ? step : 0f,
+                        axisIndex == 1 ? step : 0f,
+                        axisIndex == 2 ? step : 0f)) {
+                    glView.requestRender();
+                    hint.setText("Bone moved " + axisName + " -0.05");
+                } else {
+                    Toast.makeText(this, "Select a visible bone first.",
+                        Toast.LENGTH_SHORT).show();
+                }
+            });
+
+            plus.setOnClickListener(v -> {
+                float step = 0.05f;
+                if (renderer.moveSelectedYftBone(
+                        axisIndex == 0 ? step : 0f,
+                        axisIndex == 1 ? step : 0f,
+                        axisIndex == 2 ? step : 0f)) {
+                    glView.requestRender();
+                    hint.setText("Bone moved " + axisName + " +0.05");
+                } else {
+                    Toast.makeText(this, "Select a visible bone first.",
+                        Toast.LENGTH_SHORT).show();
+                }
+            });
+
+            yftMeshRows.addView(moveRow,
+                new LinearLayout.LayoutParams(-1, dp(38)));
+        }
+
+        int boneCount = renderer.getYftBoneCount();
+
+        for (int i = 0; i < boneCount; i++) {
+            final int boneIndex = i;
+
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(dp(2), 0, dp(2), 0);
+
+            CheckBox visible = new CheckBox(this);
+            visible.setButtonTintList(
+                android.content.res.ColorStateList.valueOf(green));
+            visible.setText(String.format(Locale.US, "%02d", i));
+            visible.setTextColor(Color.WHITE);
+            visible.setTextSize(11);
+            visible.setChecked(renderer.isYftBoneVisible(i));
+            visible.setEnabled(!renderer.isYftBoneDeleted(i));
+            visible.setOnCheckedChangeListener((buttonView, checked) -> {
+                if (renderer.setYftBoneVisible(boneIndex, checked)) {
+                    refreshYftMeshPanel();
+                    glView.requestRender();
+                }
+            });
+
+            String boneName = renderer.getYftBoneName(i);
+            String parentName = renderer.getYftBoneParentName(i);
+
+            Button select = button(boneName);
+            select.setTextSize(10);
+            select.setPadding(dp(2), 0, dp(2), 0);
+            select.setOnClickListener(v -> {
+                if (renderer.selectYftBone(boneIndex)) {
+                    hint.setText("Selected bone: " + boneName +
+                        "  |  Parent: " + parentName);
+                    refreshYftMeshPanel();
+                    glView.requestRender();
+                } else {
+                    Toast.makeText(this, "Bone is hidden or deleted.",
+                        Toast.LENGTH_SHORT).show();
+                }
+            });
+
+            row.addView(visible,
+                new LinearLayout.LayoutParams(dp(58), dp(42)));
+            row.addView(select,
+                new LinearLayout.LayoutParams(0, dp(42), 1));
+            yftMeshRows.addView(row,
+                new LinearLayout.LayoutParams(-1, dp(42)));
+
+            if (renderer.getSelectedYftBone() == i) {
+                row.setBackgroundColor(Color.rgb(35, 65, 75));
+            }
+        }
     }
 
     private int dp(float value) {
@@ -304,6 +500,139 @@ public class ModelViewerActivity extends Activity {
             );
         xyzParams.setMargins(0, dp(8), dp(8), 0);
         viewerFrame.addView(xyzReadout, xyzParams);
+
+        yftPanelToggle = button("YFT LIST");
+        yftPanelToggle.setTextSize(10);
+        yftPanelToggle.setVisibility(View.GONE);
+
+        FrameLayout.LayoutParams toggleParams =
+            new FrameLayout.LayoutParams(
+                -2, dp(40), Gravity.TOP | Gravity.RIGHT);
+        toggleParams.setMargins(0, dp(52), dp(8), 0);
+        viewerFrame.addView(yftPanelToggle, toggleParams);
+
+        yftPanel = new FrameLayout(this);
+        yftPanel.setBackgroundColor(Color.rgb(17, 27, 37));
+        yftPanel.setVisibility(View.GONE);
+
+        LinearLayout panelContent = new LinearLayout(this);
+        panelContent.setOrientation(LinearLayout.VERTICAL);
+        panelContent.setPadding(dp(7), dp(7), dp(7), dp(7));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+
+        TextView panelTitle = text("YFT MESHES", 12, green);
+        header.addView(panelTitle,
+            new LinearLayout.LayoutParams(0, dp(38), 1));
+
+        Button closePanel = button("X");
+        closePanel.setTextSize(11);
+        header.addView(closePanel,
+            new LinearLayout.LayoutParams(dp(42), dp(38)));
+        closePanel.setOnClickListener(
+            v -> yftPanel.setVisibility(View.GONE));
+        panelContent.addView(header);
+
+        Button deleteMesh = button("DELETE SELECTED MESH");
+        deleteMesh.setTextSize(10);
+        panelContent.addView(deleteMesh,
+            new LinearLayout.LayoutParams(-1, dp(42)));
+        deleteMesh.setOnClickListener(v -> {
+            if (renderer.deleteSelectedYftMesh()) {
+                refreshYftMeshPanel();
+                glView.requestRender();
+                hint.setText("Mesh deleted for this viewer session only");
+            } else {
+                Toast.makeText(this, "Select a visible mesh first.",
+                    Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        TextView moveLabel = text("MOVE SELECTED MESH  (STEP 0.05)", 9, green);
+        moveLabel.setGravity(Gravity.CENTER);
+        panelContent.addView(moveLabel,
+            new LinearLayout.LayoutParams(-1, dp(30)));
+
+        for (int axis = 0; axis < 3; axis++) {
+            final int axisIndex = axis;
+            LinearLayout moveRow = new LinearLayout(this);
+            moveRow.setOrientation(LinearLayout.HORIZONTAL);
+
+            String axisName = axis == 0 ? "X" : axis == 1 ? "Y" : "Z";
+            TextView axisLabel = text(axisName, 11, Color.WHITE);
+            axisLabel.setGravity(Gravity.CENTER);
+            moveRow.addView(axisLabel,
+                new LinearLayout.LayoutParams(dp(28), dp(38)));
+
+            Button minus = button(axisName + " -");
+            minus.setTextSize(10);
+            moveRow.addView(minus,
+                new LinearLayout.LayoutParams(0, dp(38), 1));
+
+            Button plus = button(axisName + " +");
+            plus.setTextSize(10);
+            moveRow.addView(plus,
+                new LinearLayout.LayoutParams(0, dp(38), 1));
+
+            minus.setOnClickListener(v -> {
+                float step = -0.05f;
+                boolean moved = renderer.moveSelectedYftMesh(
+                    axisIndex == 0 ? step : 0f,
+                    axisIndex == 1 ? step : 0f,
+                    axisIndex == 2 ? step : 0f
+                );
+                if (moved) {
+                    glView.requestRender();
+                    hint.setText("Moved mesh " + axisName + " -0.05");
+                } else {
+                    Toast.makeText(this, "Select a visible mesh first.",
+                        Toast.LENGTH_SHORT).show();
+                }
+            });
+
+            plus.setOnClickListener(v -> {
+                float step = 0.05f;
+                boolean moved = renderer.moveSelectedYftMesh(
+                    axisIndex == 0 ? step : 0f,
+                    axisIndex == 1 ? step : 0f,
+                    axisIndex == 2 ? step : 0f
+                );
+                if (moved) {
+                    glView.requestRender();
+                    hint.setText("Moved mesh " + axisName + " +0.05");
+                } else {
+                    Toast.makeText(this, "Select a visible mesh first.",
+                        Toast.LENGTH_SHORT).show();
+                }
+            });
+
+            panelContent.addView(moveRow,
+                new LinearLayout.LayoutParams(-1, dp(38)));
+        }
+
+        ScrollView meshScroll = new ScrollView(this);
+        yftMeshRows = new LinearLayout(this);
+        yftMeshRows.setOrientation(LinearLayout.VERTICAL);
+        meshScroll.addView(yftMeshRows);
+        panelContent.addView(meshScroll,
+            new LinearLayout.LayoutParams(-1, 0, 1));
+
+        yftPanel.addView(panelContent,
+            new FrameLayout.LayoutParams(-1, -1));
+
+        FrameLayout.LayoutParams panelParams =
+            new FrameLayout.LayoutParams(
+                dp(205), -1, Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        panelParams.setMargins(0, dp(4), dp(4), dp(4));
+        viewerFrame.addView(yftPanel, panelParams);
+
+        yftPanelToggle.setOnClickListener(v -> {
+            boolean show = yftPanel.getVisibility() != View.VISIBLE;
+            yftPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+            if (show) refreshYftMeshPanel();
+        });
 
         // Main workspace: vertical tool shelf on the left, 3D view on the right.
         LinearLayout workspace = new LinearLayout(this);
@@ -1076,10 +1405,7 @@ public class ModelViewerActivity extends Activity {
 
                 YftModel yft = YftParser.parseModel(resource);
 
-                ObjModel model =
-                        YftModelConverter.toObjModel(yft);
-
-                renderer.setModel(model);
+                renderer.setYftModel(yft);
 
                 runOnUiThread(() -> {
                     glView.requestRender();
@@ -1087,6 +1413,9 @@ public class ModelViewerActivity extends Activity {
                     if (gizmoOverlay != null) {
                         gizmoOverlay.invalidate();
                     }
+
+                    yftPanelToggle.setVisibility(View.VISIBLE);
+                    refreshYftMeshPanel();
 
                     fileName.setText(
                             name + "  •  " +
