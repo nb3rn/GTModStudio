@@ -34,6 +34,9 @@ public class ModelViewerActivity extends Activity {
     private TextView fileName;
     private float lastX, lastY;
     private boolean wireframe = false;
+    private boolean editMode = false;
+    private float lastPinchDistance = 0f;
+    private TextView hint;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -101,10 +104,20 @@ public class ModelViewerActivity extends Activity {
         Button mode = button("WIREFRAME");
         mode.setOnClickListener(v -> {
             wireframe = !wireframe;
-            if (renderer != null) {
-                renderer.setWireframe(wireframe);
-            }
+            renderer.setWireframe(wireframe);
             mode.setText(wireframe ? "SOLID" : "WIREFRAME");
+            glView.requestRender();
+        });
+
+        Button edit = button("EDIT VERTEX");
+        edit.setOnClickListener(v -> {
+            editMode = !editMode;
+            renderer.setEditMode(editMode);
+            edit.setText(editMode ? "VIEW MODE" : "EDIT VERTEX");
+            hint.setText(editMode
+                ? "Tap a green point to select a vertex"
+                : "Drag to rotate  •  Pinch to zoom");
+            glView.requestRender();
         });
 
         controls.addView(open, new LinearLayout.LayoutParams(
@@ -115,9 +128,37 @@ public class ModelViewerActivity extends Activity {
             0, dp(55), 1
         ));
 
+        controls.addView(edit, new LinearLayout.LayoutParams(
+            0, dp(55), 1
+        ));
+
         root.addView(controls);
 
-        TextView hint = text(
+        LinearLayout moveRow1 = new LinearLayout(this);
+        moveRow1.setGravity(Gravity.CENTER);
+        moveRow1.setOrientation(LinearLayout.HORIZONTAL);
+
+        addMoveButton(moveRow1, "X-", -1f, 0f, 0f);
+        addMoveButton(moveRow1, "X+", 1f, 0f, 0f);
+        addMoveButton(moveRow1, "Y-", 0f, -1f, 0f);
+
+        root.addView(moveRow1, new LinearLayout.LayoutParams(
+            -1, dp(48)
+        ));
+
+        LinearLayout moveRow2 = new LinearLayout(this);
+        moveRow2.setGravity(Gravity.CENTER);
+        moveRow2.setOrientation(LinearLayout.HORIZONTAL);
+
+        addMoveButton(moveRow2, "Y+", 0f, 1f, 0f);
+        addMoveButton(moveRow2, "Z-", 0f, 0f, -1f);
+        addMoveButton(moveRow2, "Z+", 0f, 0f, 1f);
+
+        root.addView(moveRow2, new LinearLayout.LayoutParams(
+            -1, dp(48)
+        ));
+
+        hint = text(
             "Drag to rotate  •  Pinch to zoom",
             11, gray
         );
@@ -131,8 +172,55 @@ public class ModelViewerActivity extends Activity {
         glView.setOnTouchListener((v, event) -> {
             if (renderer == null) return true;
 
-            if (event.getPointerCount() == 1) {
-                if (event.getAction() == MotionEvent.ACTION_MOVE) {
+            int action = event.getActionMasked();
+
+            if (action == MotionEvent.ACTION_DOWN) {
+                lastX = event.getX();
+                lastY = event.getY();
+
+                if (editMode) {
+                    int selected = renderer.pickVertex(
+                        event.getX(), event.getY()
+                    );
+
+                    glView.requestRender();
+
+                    if (selected >= 0) {
+                        hint.setText(
+                            "Selected vertex: " + (selected + 1)
+                            + "  •  Use X/Y/Z to move"
+                        );
+                    } else {
+                        hint.setText("No vertex selected");
+                    }
+                }
+
+                return true;
+            }
+
+            if (action == MotionEvent.ACTION_POINTER_DOWN
+                    && event.getPointerCount() >= 2) {
+                float dx = event.getX(0) - event.getX(1);
+                float dy = event.getY(0) - event.getY(1);
+                lastPinchDistance = (float)Math.sqrt(dx * dx + dy * dy);
+                return true;
+            }
+
+            if (action == MotionEvent.ACTION_MOVE) {
+                if (event.getPointerCount() >= 2) {
+                    float dx = event.getX(0) - event.getX(1);
+                    float dy = event.getY(0) - event.getY(1);
+                    float distance = (float)Math.sqrt(dx * dx + dy * dy);
+
+                    if (lastPinchDistance > 0f) {
+                        renderer.zoom(
+                            (lastPinchDistance - distance) * 0.01f
+                        );
+                    }
+
+                    lastPinchDistance = distance;
+
+                } else if (!editMode) {
                     float x = event.getX();
                     float y = event.getY();
 
@@ -142,27 +230,57 @@ public class ModelViewerActivity extends Activity {
                     lastY = y;
                 }
 
-                if (event.getAction() == MotionEvent.ACTION_DOWN) {
-                    lastX = event.getX();
-                    lastY = event.getY();
-                }
+                glView.requestRender();
+                return true;
             }
 
-            if (event.getPointerCount() == 2) {
-                if (event.getAction() == MotionEvent.ACTION_MOVE) {
-                    float dx = event.getX(0) - event.getX(1);
-                    float dy = event.getY(0) - event.getY(1);
-
-                    float distance = (float)Math.sqrt(
-                        dx * dx + dy * dy
-                    );
-
-                    renderer.zoom((500f - distance) * 0.001f);
-                }
+            if (action == MotionEvent.ACTION_POINTER_UP
+                    || action == MotionEvent.ACTION_UP
+                    || action == MotionEvent.ACTION_CANCEL) {
+                lastPinchDistance = 0f;
             }
 
             return true;
         });
+    }
+
+    private void addMoveButton(
+            LinearLayout parent,
+            String label,
+            float dx, float dy, float dz) {
+
+        Button b = button(label);
+        b.setTextSize(12);
+
+        b.setOnClickListener(v -> {
+            if (!editMode) {
+                Toast.makeText(this,
+                    "Enable EDIT VERTEX first.",
+                    Toast.LENGTH_SHORT).show();
+                return;
+            }
+
+            if (renderer.moveSelectedVertex(
+                    dx * 0.05f,
+                    dy * 0.05f,
+                    dz * 0.05f)) {
+
+                glView.requestRender();
+                hint.setText(
+                    "Vertex " + (renderer.getSelectedVertex() + 1)
+                    + " moved"
+                );
+
+            } else {
+                Toast.makeText(this,
+                    "Select a vertex first.",
+                    Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        parent.addView(b, new LinearLayout.LayoutParams(
+            0, dp(48), 1
+        ));
     }
 
     private void loadSelectedProject() {

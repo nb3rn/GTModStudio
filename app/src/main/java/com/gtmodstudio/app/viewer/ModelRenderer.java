@@ -14,8 +14,23 @@ import javax.microedition.khronos.opengles.GL10;
 public class ModelRenderer implements GLSurfaceView.Renderer {
 
     private volatile ObjModel model;
-    private volatile FloatBuffer vertexBuffer;
-    private volatile FloatBuffer normalBuffer;
+    private volatile float[] editableVertices;
+    private volatile MeshBuffers meshBuffers;
+
+    private static final class MeshBuffers {
+        final ObjModel model;
+        final FloatBuffer vertices;
+        final FloatBuffer normals;
+        final FloatBuffer source;
+
+        MeshBuffers(ObjModel model, FloatBuffer vertices,
+                    FloatBuffer normals, FloatBuffer source) {
+            this.model = model;
+            this.vertices = vertices;
+            this.normals = normals;
+            this.source = source;
+        }
+    }
 
     private int program;
     private int positionHandle, normalHandle;
@@ -31,6 +46,11 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
     private volatile float rotationY = 25f;
     private volatile float zoom = 4f;
     private volatile boolean wireframe = false;
+    private volatile boolean editMode = false;
+    private volatile int selectedVertex = -1;
+
+    private volatile int viewportWidth = 1;
+    private volatile int viewportHeight = 1;
 
     private final String vertexShader =
         "uniform mat4 uMVP;" +
@@ -40,6 +60,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         "void main() {" +
         "vNormal = aNormal;" +
         "gl_Position = uMVP * vec4(aPosition, 1.0);" +
+        "gl_PointSize = 12.0;" +
         "}";
 
     private final String fragmentShader =
@@ -57,19 +78,26 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
     public ModelRenderer() {
     }
 
-    public void setModel(ObjModel newModel) {
+    public synchronized void setModel(ObjModel newModel) {
         if (newModel == null) return;
 
-        FloatBuffer vertices = createBuffer(newModel.vertices);
-        FloatBuffer normals = createBuffer(newModel.normals);
+        float[] points = newModel.sourceVertices.clone();
+
+        MeshBuffers buffers = new MeshBuffers(
+            newModel,
+            createBuffer(newModel.vertices),
+            createBuffer(newModel.normals),
+            createBuffer(points)
+        );
 
         model = newModel;
-        vertexBuffer = vertices;
-        normalBuffer = normals;
+        editableVertices = points;
+        meshBuffers = buffers;
 
         rotationX = -15f;
         rotationY = 25f;
         zoom = 4f;
+        selectedVertex = -1;
     }
 
     private FloatBuffer createBuffer(float[] data) {
@@ -148,6 +176,9 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
     @Override
     public void onSurfaceChanged(GL10 gl, int width, int height) {
+        viewportWidth = Math.max(width, 1);
+        viewportHeight = Math.max(height, 1);
+
         GLES20.glViewport(0, 0, width, height);
 
         Matrix.perspectiveM(
@@ -157,23 +188,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         );
     }
 
-    @Override
-    public void onDrawFrame(GL10 gl) {
-        GLES20.glClear(
-            GLES20.GL_COLOR_BUFFER_BIT |
-            GLES20.GL_DEPTH_BUFFER_BIT
-        );
-
-        ObjModel currentModel = model;
-        FloatBuffer vertices = vertexBuffer;
-        FloatBuffer normals = normalBuffer;
-
-        if (currentModel == null || vertices == null || normals == null) {
-            return;
-        }
-
-        GLES20.glUseProgram(program);
-
+    private void updateMatrices() {
         Matrix.setLookAtM(
             view, 0,
             0f, 0f, zoom,
@@ -187,25 +202,54 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
         Matrix.multiplyMM(vp, 0, view, 0, modelMatrix, 0);
         Matrix.multiplyMM(mvp, 0, projection, 0, vp, 0);
+    }
+
+    @Override
+    public void onDrawFrame(GL10 gl) {
+        GLES20.glClear(
+            GLES20.GL_COLOR_BUFFER_BIT |
+            GLES20.GL_DEPTH_BUFFER_BIT
+        );
+
+        MeshBuffers mesh = meshBuffers;
+
+        if (mesh == null) {
+            return;
+        }
+
+        ObjModel currentModel = mesh.model;
+        FloatBuffer vertices = mesh.vertices;
+        FloatBuffer normals = mesh.normals;
+        FloatBuffer points = mesh.source;
+
+        if (currentModel == null || vertices == null || normals == null) {
+            return;
+        }
+
+        GLES20.glUseProgram(program);
+
+        updateMatrices();
 
         GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
-        GLES20.glUniform4f(colorHandle, 0.72f, 0.82f, 0.9f, 1f);
         GLES20.glUniform3f(lightHandle, -0.4f, 0.7f, 1f);
 
         vertices.position(0);
         normals.position(0);
 
         GLES20.glEnableVertexAttribArray(positionHandle);
+        GLES20.glEnableVertexAttribArray(normalHandle);
+
         GLES20.glVertexAttribPointer(
             positionHandle, 3, GLES20.GL_FLOAT,
             false, 0, vertices
         );
 
-        GLES20.glEnableVertexAttribArray(normalHandle);
         GLES20.glVertexAttribPointer(
             normalHandle, 3, GLES20.GL_FLOAT,
             false, 0, normals
         );
+
+        GLES20.glUniform4f(colorHandle, 0.72f, 0.82f, 0.9f, 1f);
 
         if (wireframe) {
             GLES20.glDisable(GLES20.GL_CULL_FACE);
@@ -222,8 +266,128 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             );
         }
 
+        // Display editable source vertices.
+        if (editMode && points != null) {
+            GLES20.glDisableVertexAttribArray(normalHandle);
+            GLES20.glVertexAttrib3f(normalHandle, 0f, 0f, 1f);
+
+            GLES20.glUniform4f(colorHandle, 0f, 0.9f, 0.55f, 1f);
+
+            points.position(0);
+
+            GLES20.glVertexAttribPointer(
+                positionHandle, 3, GLES20.GL_FLOAT,
+                false, 0, points
+            );
+
+            GLES20.glDrawArrays(
+                GLES20.GL_POINTS, 0, currentModel.sourceVertexCount
+            );
+
+            // Selected vertex is red.
+            int selected = selectedVertex;
+
+            if (selected >= 0 &&
+                selected < currentModel.sourceVertexCount) {
+
+                GLES20.glUniform4f(
+                    colorHandle, 1f, 0.12f, 0.12f, 1f
+                );
+
+                points.position(selected * 3);
+
+                GLES20.glVertexAttribPointer(
+                    positionHandle, 3, GLES20.GL_FLOAT,
+                    false, 0, points
+                );
+
+                GLES20.glDrawArrays(GLES20.GL_POINTS, 0, 1);
+            }
+
+            points.position(0);
+            GLES20.glEnableVertexAttribArray(normalHandle);
+        }
+
         GLES20.glDisableVertexAttribArray(positionHandle);
         GLES20.glDisableVertexAttribArray(normalHandle);
+    }
+
+
+    public synchronized boolean moveSelectedVertex(
+            float dx, float dy, float dz) {
+
+        ObjModel current = model;
+        float[] original = editableVertices;
+        float[] points = original == null ? null : original.clone();
+
+        int selected = selectedVertex;
+
+        if (current == null || points == null ||
+            selected < 0 || selected >= current.sourceVertexCount) {
+            return false;
+        }
+
+        int offset = selected * 3;
+
+        points[offset] += dx;
+        points[offset + 1] += dy;
+        points[offset + 2] += dz;
+
+        float[] expanded = new float[current.triangleIndices.length * 3];
+
+        for (int i = 0; i < current.triangleIndices.length; i++) {
+            int source = current.triangleIndices[i] * 3;
+            int target = i * 3;
+
+            expanded[target] = points[source];
+            expanded[target + 1] = points[source + 1];
+            expanded[target + 2] = points[source + 2];
+        }
+
+        float[] normals = new float[expanded.length];
+
+        for (int i = 0; i < expanded.length; i += 9) {
+            float ax = expanded[i + 3] - expanded[i];
+            float ay = expanded[i + 4] - expanded[i + 1];
+            float az = expanded[i + 5] - expanded[i + 2];
+
+            float bx = expanded[i + 6] - expanded[i];
+            float by = expanded[i + 7] - expanded[i + 1];
+            float bz = expanded[i + 8] - expanded[i + 2];
+
+            float nx = ay * bz - az * by;
+            float ny = az * bx - ax * bz;
+            float nz = ax * by - ay * bx;
+
+            float length = (float)Math.sqrt(
+                nx * nx + ny * ny + nz * nz
+            );
+
+            if (length > 0f) {
+                nx /= length;
+                ny /= length;
+                nz /= length;
+            }
+
+            for (int j = 0; j < 3; j++) {
+                int p = i + j * 3;
+                normals[p] = nx;
+                normals[p + 1] = ny;
+                normals[p + 2] = nz;
+            }
+        }
+
+        MeshBuffers updated = new MeshBuffers(
+            current,
+            createBuffer(expanded),
+            createBuffer(normals),
+            createBuffer(points)
+        );
+
+        editableVertices = points;
+        meshBuffers = updated;
+
+        return true;
     }
 
     public void rotate(float dx, float dy) {
@@ -239,5 +403,96 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
     public void setWireframe(boolean enabled) {
         wireframe = enabled;
+    }
+
+    public void setEditMode(boolean enabled) {
+        editMode = enabled;
+        selectedVertex = -1;
+    }
+
+    public boolean isEditMode() {
+        return editMode;
+    }
+
+    public int getSelectedVertex() {
+        return selectedVertex;
+    }
+
+    public synchronized int pickVertex(float screenX, float screenY) {
+        ObjModel current = model;
+
+        if (!editMode || current == null) return -1;
+
+        float[] editable = editableVertices;
+        if (editable == null) return -1;
+
+        float[] p = new float[4];
+        float[] clip = new float[4];
+
+        int bestIndex = -1;
+        float bestDistance = 30f * 30f;
+
+        float[] localProjection = new float[16];
+        float[] localView = new float[16];
+        float[] localModel = new float[16];
+        float[] localVP = new float[16];
+        float[] localMVP = new float[16];
+
+        Matrix.perspectiveM(
+            localProjection, 0, 45f,
+            (float) viewportWidth / Math.max(viewportHeight, 1),
+            0.1f, 100f
+        );
+
+        Matrix.setLookAtM(
+            localView, 0,
+            0f, 0f, zoom,
+            0f, 0f, 0f,
+            0f, 1f, 0f
+        );
+
+        Matrix.setIdentityM(localModel, 0);
+        Matrix.rotateM(localModel, 0, rotationX, 1f, 0f, 0f);
+        Matrix.rotateM(localModel, 0, rotationY, 0f, 1f, 0f);
+
+        Matrix.multiplyMM(localVP, 0, localView, 0, localModel, 0);
+        Matrix.multiplyMM(
+            localMVP, 0, localProjection, 0, localVP, 0
+        );
+
+        for (int i = 0; i < current.sourceVertexCount; i++) {
+
+            int offset = i * 3;
+
+            p[0] = editable[offset];
+            p[1] = editable[offset + 1];
+            p[2] = editable[offset + 2];
+            p[3] = 1f;
+
+            Matrix.multiplyMV(clip, 0, localMVP, 0, p, 0);
+
+            if (clip[3] <= 0f) continue;
+
+            float ndcX = clip[0] / clip[3];
+            float ndcY = clip[1] / clip[3];
+            float ndcZ = clip[2] / clip[3];
+
+            if (ndcZ < -1f || ndcZ > 1f) continue;
+
+            float x = (ndcX + 1f) * 0.5f * viewportWidth;
+            float y = (1f - ndcY) * 0.5f * viewportHeight;
+
+            float dx = x - screenX;
+            float dy = y - screenY;
+            float distance = dx * dx + dy * dy;
+
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                bestIndex = i;
+            }
+        }
+
+        selectedVertex = bestIndex;
+        return bestIndex;
     }
 }
