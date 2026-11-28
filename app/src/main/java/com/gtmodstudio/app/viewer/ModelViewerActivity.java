@@ -37,6 +37,8 @@ public class ModelViewerActivity extends Activity {
     private boolean wireframe = false;
     private boolean editMode = false;
     private float lastPinchDistance = 0f;
+    private float lastPinchMidX = 0f;
+    private float lastPinchMidY = 0f;
     private TextView hint;
     private TextView xyzReadout;
     private boolean vertexDragUndoSaved = false;
@@ -322,6 +324,8 @@ public class ModelViewerActivity extends Activity {
                 float dx = event.getX(0) - event.getX(1);
                 float dy = event.getY(0) - event.getY(1);
                 lastPinchDistance = (float)Math.sqrt(dx * dx + dy * dy);
+                lastPinchMidX = (event.getX(0) + event.getX(1)) * 0.5f;
+                lastPinchMidY = (event.getY(0) + event.getY(1)) * 0.5f;
                 return true;
             }
 
@@ -331,13 +335,24 @@ public class ModelViewerActivity extends Activity {
                     float dy = event.getY(0) - event.getY(1);
                     float distance = (float)Math.sqrt(dx * dx + dy * dy);
 
+                    float midX = (event.getX(0) + event.getX(1)) * 0.5f;
+                    float midY = (event.getY(0) + event.getY(1)) * 0.5f;
+
                     if (lastPinchDistance > 0f) {
                         renderer.zoom(
                             (lastPinchDistance - distance) * 0.01f
                         );
+                        if (renderer.isOrthographicView()) {
+                            renderer.pan(
+                                midX - lastPinchMidX,
+                                midY - lastPinchMidY
+                            );
+                        }
                     }
 
                     lastPinchDistance = distance;
+                    lastPinchMidX = midX;
+                    lastPinchMidY = midY;
                 } else {
                     float x = event.getX();
                     float y = event.getY();
@@ -362,7 +377,11 @@ public class ModelViewerActivity extends Activity {
 
                         renderer.moveSelectedTriangleScreen(dx, dy);
                     } else {
-                        renderer.rotate(dx, dy);
+                        if (renderer.isOrthographicView()) {
+                            renderer.pan(dx, dy);
+                        } else {
+                            renderer.rotate(dx, dy);
+                        }
                     }
 
                     updateXYZ();
@@ -374,10 +393,26 @@ public class ModelViewerActivity extends Activity {
                 return true;
             }
 
-            if (action == MotionEvent.ACTION_POINTER_UP
-                    || action == MotionEvent.ACTION_UP
+            if (action == MotionEvent.ACTION_POINTER_UP) {
+                int remainingPointer = event.getActionIndex() == 0 ? 1 : 0;
+
+                if (remainingPointer < event.getPointerCount()) {
+                    lastX = event.getX(remainingPointer);
+                    lastY = event.getY(remainingPointer);
+                }
+
+                lastPinchDistance = 0f;
+                lastPinchMidX = 0f;
+                lastPinchMidY = 0f;
+                vertexDragUndoSaved = false;
+                triangleDragUndoSaved = false;
+            }
+
+            if (action == MotionEvent.ACTION_UP
                     || action == MotionEvent.ACTION_CANCEL) {
                 lastPinchDistance = 0f;
+                lastPinchMidX = 0f;
+                lastPinchMidY = 0f;
                 vertexDragUndoSaved = false;
                 triangleDragUndoSaved = false;
             }

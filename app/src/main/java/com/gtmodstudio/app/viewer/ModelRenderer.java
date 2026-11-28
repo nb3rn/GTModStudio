@@ -59,6 +59,8 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
     private volatile float rotationX = -15f;
     private volatile float rotationY = 25f;
     private volatile float zoom = 4f;
+    private volatile float panX = 0f;
+    private volatile float panY = 0f;
     private volatile boolean orthographicView = false;
     private volatile boolean wireframe = false;
     private volatile boolean editMode = false;
@@ -113,6 +115,8 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         rotationX = -15f;
         rotationY = 25f;
         zoom = 4f;
+        panX = 0f;
+        panY = 0f;
         orthographicView = false;
         selectedVertex = -1;
         selectedTriangle = -1;
@@ -233,6 +237,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             0f, 0f, 0f,
             0f, 1f, 0f
         );
+        Matrix.translateM(view, 0, -panX, -panY, 0f);
 
         Matrix.setIdentityM(modelMatrix, 0);
         Matrix.rotateM(modelMatrix, 0, rotationX, 1f, 0f, 0f);
@@ -742,6 +747,22 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         orthographicView = false;
         rotationX = -15f;
         rotationY = 25f;
+        panX = 0f;
+        panY = 0f;
+    }
+
+    public boolean isOrthographicView() {
+        return orthographicView;
+    }
+
+    public void pan(float dxPixels, float dyPixels) {
+        if (!orthographicView || viewportHeight <= 0) return;
+
+        float worldPerPixel =
+            (2f * zoom * 0.41421356f) / viewportHeight;
+
+        panX -= dxPixels * worldPerPixel;
+        panY += dyPixels * worldPerPixel;
     }
 
     public void rotate(float dx, float dy) {
@@ -769,6 +790,9 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
     public void setView(String view) {
         if (view == null) return;
+
+        panX = 0f;
+        panY = 0f;
 
         switch (view.toUpperCase(java.util.Locale.ROOT)) {
             case "FRONT":
@@ -863,6 +887,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             0f, 0f, 0f,
             0f, 1f, 0f
         );
+        Matrix.translateM(localView, 0, -panX, -panY, 0f);
 
         Matrix.setIdentityM(localModel, 0);
         Matrix.rotateM(localModel, 0, rotationX, 1f, 0f, 0f);
@@ -948,6 +973,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             0f, 0f, 0f,
             0f, 1f, 0f
         );
+        Matrix.translateM(viewMatrix, 0, -panX, -panY, 0f);
 
         Matrix.setIdentityM(modelMatrix, 0);
         Matrix.rotateM(modelMatrix, 0, rotationX, 1f, 0f, 0f);
