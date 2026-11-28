@@ -8,6 +8,10 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
 import android.graphics.Color;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
@@ -20,6 +24,61 @@ import java.io.InputStream;
 import java.io.OutputStream;
 
 public class TextureEditorActivity extends Activity {
+
+    static class CheckerboardDrawable extends Drawable {
+        private final Paint paint = new Paint();
+        private final int cellSize;
+
+        CheckerboardDrawable(int size) {
+            cellSize = Math.max(4, size);
+            paint.setStyle(Paint.Style.FILL);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            android.graphics.Rect bounds = getBounds();
+            int right = bounds.right;
+            int bottom = bounds.bottom;
+
+            for (int y = bounds.top; y < bottom; y += cellSize) {
+                for (int x = bounds.left; x < right; x += cellSize) {
+                    boolean light =
+                        ((x - bounds.left) / cellSize +
+                         (y - bounds.top) / cellSize) % 2 == 0;
+
+                    paint.setColor(light
+                        ? Color.rgb(75, 85, 95)
+                        : Color.rgb(42, 50, 60));
+
+                    canvas.drawRect(
+                        x, y,
+                        Math.min(x + cellSize, right),
+                        Math.min(y + cellSize, bottom),
+                        paint
+                    );
+                }
+            }
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+            invalidateSelf();
+        }
+
+        @Override
+        public void setColorFilter(
+            android.graphics.ColorFilter filter) {
+            paint.setColorFilter(filter);
+            invalidateSelf();
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.OPAQUE;
+        }
+    }
+
     private static final int IMPORT = 200;
     private static final int SAVE = 201;
 
@@ -37,6 +96,9 @@ public class TextureEditorActivity extends Activity {
     private GestureDetector gestureDetector;
     private float lastX, lastY;
     private float baseScale = 1f;
+    private Bitmap undoBitmap;
+    private boolean cutMode = false;
+    private int tolerance = 35;
 
     int dp(float v) {
         return (int)(v * getResources().getDisplayMetrics().density);
@@ -84,7 +146,7 @@ public class TextureEditorActivity extends Activity {
         root.addView(actions);
 
         FrameLayout preview = new FrameLayout(this);
-        preview.setBackground(shape(panel));
+        preview.setBackground(new CheckerboardDrawable(dp(12)));
         LinearLayout.LayoutParams pp =
             new LinearLayout.LayoutParams(-1,0,1);
         pp.setMargins(0,dp(14),0,dp(12));
@@ -109,6 +171,44 @@ public class TextureEditorActivity extends Activity {
         addButton(tools,"+",v -> changeZoom(1.25f));
         addButton(tools,"ROTATE 90°",v -> rotateImage());
         root.addView(tools);
+
+        LinearLayout editTools = new LinearLayout(this);
+        addButton(editTools, "CUT BG", v -> {
+            if (bitmap == null) {
+                Toast.makeText(this, "Import a texture first",
+                    Toast.LENGTH_SHORT).show();
+                return;
+            }
+            cutMode = !cutMode;
+            info.setText(cutMode
+                ? "CUT MODE: Tap the background color to remove it"
+                : "Cut mode disabled");
+        });
+        addButton(editTools, "UNDO", v -> undoCut());
+        root.addView(editTools);
+
+        TextView toleranceTitle = new TextView(this);
+        toleranceTitle.setText("BACKGROUND TOLERANCE: 35");
+        toleranceTitle.setTextColor(Color.LTGRAY);
+        toleranceTitle.setTextSize(11);
+        toleranceTitle.setPadding(0, dp(8), 0, 0);
+        root.addView(toleranceTitle);
+
+        SeekBar toleranceBar = new SeekBar(this);
+        toleranceBar.setMax(100);
+        toleranceBar.setProgress(35);
+        toleranceBar.setOnSeekBarChangeListener(
+            new SeekBar.OnSeekBarChangeListener() {
+                public void onProgressChanged(SeekBar bar,
+                    int progress, boolean fromUser) {
+                    tolerance = progress * 255 / 100;
+                    toleranceTitle.setText(
+                        "BACKGROUND TOLERANCE: " + progress);
+                }
+                public void onStartTrackingTouch(SeekBar bar) {}
+                public void onStopTrackingTouch(SeekBar bar) {}
+            });
+        root.addView(toleranceBar);
 
         info = new TextView(this);
         info.setText("No image selected");
@@ -174,7 +274,11 @@ public class TextureEditorActivity extends Activity {
                 if(bitmap != null && !bitmap.isRecycled())
                     bitmap.recycle();
 
+                if (undoBitmap != null && !undoBitmap.isRecycled())
+                    undoBitmap.recycle();
+                undoBitmap = null;
                 bitmap = loaded;
+                cutMode = false;
                 rotation = 0;
 
                 image.setImageBitmap(bitmap);
@@ -257,6 +361,11 @@ public class TextureEditorActivity extends Activity {
                 }
 
                 case MotionEvent.ACTION_UP:
+                    if (cutMode) {
+                        cutBackgroundAt(event.getX(), event.getY());
+                    }
+                    break;
+
                 case MotionEvent.ACTION_CANCEL:
                     break;
             }
@@ -310,6 +419,12 @@ public class TextureEditorActivity extends Activity {
     void rotateImage() {
         if(bitmap == null) return;
 
+        // Rotation changes the image state, so discard the old undo snapshot.
+        if (undoBitmap != null && !undoBitmap.isRecycled()) {
+            undoBitmap.recycle();
+            undoBitmap = null;
+        }
+
         Matrix m = new Matrix();
         m.postRotate(90);
 
@@ -327,6 +442,141 @@ public class TextureEditorActivity extends Activity {
 
         info.setText(bitmap.getWidth()+" × "+
             bitmap.getHeight()+" px • Rotated "+rotation+"°");
+    }
+
+    boolean similarColor(int color, int target) {
+        if (Color.alpha(color) == 0) return false;
+
+        return Math.abs(Color.red(color) - Color.red(target)) <= tolerance &&
+            Math.abs(Color.green(color) - Color.green(target)) <= tolerance &&
+            Math.abs(Color.blue(color) - Color.blue(target)) <= tolerance;
+    }
+
+    void cutBackgroundAt(float viewX, float viewY) {
+        if (bitmap == null) return;
+
+        Matrix inverse = new Matrix();
+        if (!imageMatrix.invert(inverse)) return;
+
+        float[] point = {viewX, viewY};
+        inverse.mapPoints(point);
+
+        int w = bitmap.getWidth();
+        int h = bitmap.getHeight();
+        int x = (int) point[0];
+        int y = (int) point[1];
+
+        if (x < 0 || y < 0 || x >= w || y >= h) {
+            Toast.makeText(this, "Tap inside the image",
+                Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        int count = w * h;
+        if (count > 4000000) {
+            Toast.makeText(this,
+                "Image too large for this cut tool. Resize it first.",
+                Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        int[] pixels = new int[count];
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
+
+        int start = y * w + x;
+        int target = pixels[start];
+
+        if (Color.alpha(target) == 0) {
+            Toast.makeText(this, "That pixel is already transparent",
+                Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        int[] queue = new int[count];
+        int head = 0;
+        int tail = 0;
+
+        queue[tail++] = start;
+        pixels[start] = 0;
+
+        while (head < tail) {
+            int index = queue[head++];
+            int px = index % w;
+            int py = index / w;
+
+            if (px > 0) {
+                int n = index - 1;
+                if (similarColor(pixels[n], target)) {
+                    pixels[n] = 0;
+                    queue[tail++] = n;
+                }
+            }
+
+            if (px < w - 1) {
+                int n = index + 1;
+                if (similarColor(pixels[n], target)) {
+                    pixels[n] = 0;
+                    queue[tail++] = n;
+                }
+            }
+
+            if (py > 0) {
+                int n = index - w;
+                if (similarColor(pixels[n], target)) {
+                    pixels[n] = 0;
+                    queue[tail++] = n;
+                }
+            }
+
+            if (py < h - 1) {
+                int n = index + w;
+                if (similarColor(pixels[n], target)) {
+                    pixels[n] = 0;
+                    queue[tail++] = n;
+                }
+            }
+        }
+
+        if (undoBitmap != null && !undoBitmap.isRecycled())
+            undoBitmap.recycle();
+
+        undoBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, false);
+
+        Bitmap edited = Bitmap.createBitmap(
+            pixels, w, h, Bitmap.Config.ARGB_8888);
+
+        bitmap.recycle();
+        bitmap = edited;
+        image.setImageBitmap(bitmap);
+        image.setImageMatrix(imageMatrix);
+
+        cutMode = false;
+        info.setText("Background removed • " + tail +
+            " pixels • Undo available");
+
+        Toast.makeText(this, "Background removed",
+            Toast.LENGTH_SHORT).show();
+    }
+
+    void undoCut() {
+        if (undoBitmap == null || undoBitmap.isRecycled()) {
+            Toast.makeText(this, "Nothing to undo",
+                Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        if (bitmap != null && !bitmap.isRecycled())
+            bitmap.recycle();
+
+        bitmap = undoBitmap;
+        undoBitmap = null;
+
+        image.setImageBitmap(bitmap);
+        image.setImageMatrix(imageMatrix);
+        cutMode = false;
+
+        info.setText(bitmap.getWidth() + " × " +
+            bitmap.getHeight() + " px • Cut undone");
     }
 
     void saveImage() {
@@ -368,5 +618,7 @@ public class TextureEditorActivity extends Activity {
         super.onDestroy();
         if(bitmap != null && !bitmap.isRecycled())
             bitmap.recycle();
+        if(undoBitmap != null && !undoBitmap.isRecycled())
+            undoBitmap.recycle();
     }
 }
