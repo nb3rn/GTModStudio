@@ -26,6 +26,11 @@ import java.util.List;
 import java.util.Locale;
 
 import java.io.InputStream;
+import java.io.ByteArrayOutputStream;
+import com.gtmodstudio.app.viewer.rage.Rsc7Resource;
+import com.gtmodstudio.app.viewer.rage.YftModel;
+import com.gtmodstudio.app.viewer.rage.YftParser;
+import com.gtmodstudio.app.viewer.rage.YftModelConverter;
 
 public class ModelViewerActivity extends Activity {
 
@@ -910,14 +915,14 @@ public class ModelViewerActivity extends Activity {
         if (!ProjectSession.isFolder(this)) {
             String name = ProjectSession.getName(this);
 
-            if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(".obj")) {
+            if (name == null || !isSupportedModel(name)) {
                 Toast.makeText(this,
-                    "The selected file is not an OBJ model.",
+                    "Select an OBJ or YFT model file.",
                     Toast.LENGTH_LONG).show();
                 return;
             }
 
-            loadObj(uri, name);
+            loadModel(uri, name);
             return;
         }
 
@@ -935,14 +940,14 @@ public class ModelViewerActivity extends Activity {
 
         if (models.isEmpty()) {
             Toast.makeText(this,
-                "No OBJ files found in this folder.",
+                "No OBJ or YFT files found in this folder.",
                 Toast.LENGTH_LONG).show();
             return;
         }
 
         if (models.size() == 1) {
             DocumentFile model = models.get(0);
-            loadObj(model.getUri(), model.getName());
+            loadModel(model.getUri(), model.getName());
             return;
         }
 
@@ -956,10 +961,29 @@ public class ModelViewerActivity extends Activity {
             .setTitle("SELECT 3D MODEL")
             .setItems(names, (dialog, which) -> {
                 DocumentFile selected = models.get(which);
-                loadObj(selected.getUri(), selected.getName());
+                loadModel(selected.getUri(), selected.getName());
             })
             .setNegativeButton("CANCEL", null)
             .show();
+    }
+
+    private boolean isSupportedModel(String name) {
+        if (name == null) return false;
+
+        String lower = name.toLowerCase(Locale.ROOT);
+
+        return lower.endsWith(".obj") ||
+                lower.endsWith(".yft");
+    }
+
+    private void loadModel(Uri uri, String name) {
+        if (name == null) return;
+
+        if (name.toLowerCase(Locale.ROOT).endsWith(".yft")) {
+            loadYft(uri, name);
+        } else {
+            loadObj(uri, name);
+        }
     }
 
     private void findObjFiles(
@@ -977,7 +1001,7 @@ public class ModelViewerActivity extends Activity {
                     String name = child.getName();
 
                     if (name != null &&
-                        name.toLowerCase(Locale.ROOT).endsWith(".obj") &&
+                        isSupportedModel(name) &&
                         child.canRead()) {
                         output.add(child);
                     }
@@ -1021,6 +1045,67 @@ public class ModelViewerActivity extends Activity {
                     Toast.makeText(this,
                         "OBJ error: " + e.getMessage(),
                         Toast.LENGTH_LONG).show();
+                });
+            }
+        }).start();
+    }
+
+    private void loadYft(Uri uri, String name) {
+        fileName.setText("Loading " + name + "...");
+
+        new Thread(() -> {
+            try (InputStream input =
+                    getContentResolver().openInputStream(uri)) {
+
+                if (input == null) {
+                    throw new java.io.IOException("Cannot open YFT file.");
+                }
+
+                ByteArrayOutputStream output =
+                        new ByteArrayOutputStream();
+
+                byte[] buffer = new byte[8192];
+                int count;
+
+                while ((count = input.read(buffer)) != -1) {
+                    output.write(buffer, 0, count);
+                }
+
+                Rsc7Resource resource =
+                        Rsc7Resource.parse(output.toByteArray());
+
+                YftModel yft = YftParser.parseModel(resource);
+
+                ObjModel model =
+                        YftModelConverter.toObjModel(yft);
+
+                renderer.setModel(model);
+
+                runOnUiThread(() -> {
+                    glView.requestRender();
+
+                    if (gizmoOverlay != null) {
+                        gizmoOverlay.invalidate();
+                    }
+
+                    fileName.setText(
+                            name + "  •  " +
+                            yft.getMeshCount() + " meshes  •  " +
+                            yft.getBoneCount() + " bones"
+                    );
+
+                    Toast.makeText(this,
+                            "YFT model loaded!",
+                            Toast.LENGTH_SHORT).show();
+                });
+
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    fileName.setText("Failed to load YFT");
+
+                    Toast.makeText(this,
+                            "YFT error: " + e.getMessage(),
+                            Toast.LENGTH_LONG).show();
                 });
             }
         }).start();
