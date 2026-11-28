@@ -12,6 +12,11 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
@@ -99,6 +104,7 @@ public class TextureEditorActivity extends Activity {
     private Bitmap undoBitmap;
     private boolean cutMode = false;
     private int tolerance = 35;
+    private Button cutButton;
 
     int dp(float v) {
         return (int)(v * getResources().getDisplayMetrics().density);
@@ -173,17 +179,7 @@ public class TextureEditorActivity extends Activity {
         root.addView(tools);
 
         LinearLayout editTools = new LinearLayout(this);
-        addButton(editTools, "CUT BG", v -> {
-            if (bitmap == null) {
-                Toast.makeText(this, "Import a texture first",
-                    Toast.LENGTH_SHORT).show();
-                return;
-            }
-            cutMode = !cutMode;
-            info.setText(cutMode
-                ? "CUT MODE: Tap the background color to remove it"
-                : "Cut mode disabled");
-        });
+        cutButton = addCutButton(editTools);
         addButton(editTools, "UNDO", v -> undoCut());
         root.addView(editTools);
 
@@ -227,13 +223,63 @@ public class TextureEditorActivity extends Activity {
         b.setTextSize(10);
         b.setTextColor(Color.WHITE);
         b.setAllCaps(false);
-        b.setBackground(shape(panel));
+        b.setBackground(new RippleDrawable(
+            ColorStateList.valueOf(Color.rgb(65, 90, 105)),
+            shape(panel), null));
         b.setOnClickListener(action);
 
         LinearLayout.LayoutParams p =
             new LinearLayout.LayoutParams(0,dp(48),1);
         p.setMargins(dp(2),0,dp(2),0);
         parent.addView(b,p);
+    }
+
+    Button addCutButton(LinearLayout parent) {
+        Button b = new Button(this);
+        b.setTextSize(10);
+        b.setTextColor(Color.WHITE);
+        b.setAllCaps(false);
+        b.setBackground(new RippleDrawable(
+            ColorStateList.valueOf(Color.rgb(65, 90, 105)),
+            shape(panel), null));
+
+        LinearLayout.LayoutParams lp =
+            new LinearLayout.LayoutParams(0, dp(48), 1);
+        lp.setMargins(dp(2), 0, dp(2), 0);
+        parent.addView(b, lp);
+
+        b.setOnClickListener(v -> {
+            if (bitmap == null) {
+                Toast.makeText(this, "Import a texture first",
+                    Toast.LENGTH_SHORT).show();
+                return;
+            }
+
+            setCutMode(!cutMode);
+            info.setText(cutMode
+                ? "CUT MODE: Tap the background color to remove it"
+                : "Cut mode disabled");
+        });
+
+        updateCutButton();
+        return b;
+    }
+
+    void updateCutButton() {
+        if (cutButton == null) return;
+
+        String label = "●  CUT BG";
+        SpannableString styled = new SpannableString(label);
+        styled.setSpan(
+            new ForegroundColorSpan(cutMode
+                ? green : Color.GRAY),
+            0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        cutButton.setText(styled);
+    }
+
+    void setCutMode(boolean enabled) {
+        cutMode = enabled;
+        updateCutButton();
     }
 
     void chooseImage() {
@@ -278,7 +324,7 @@ public class TextureEditorActivity extends Activity {
                     undoBitmap.recycle();
                 undoBitmap = null;
                 bitmap = loaded;
-                cutMode = false;
+                setCutMode(false);
                 rotation = 0;
 
                 image.setImageBitmap(bitmap);
@@ -537,20 +583,41 @@ public class TextureEditorActivity extends Activity {
             }
         }
 
+        Bitmap edited = null;
+        Bitmap snapshot = null;
+
+        try {
+            edited = Bitmap.createBitmap(
+                pixels, w, h, Bitmap.Config.ARGB_8888);
+            snapshot = bitmap.copy(Bitmap.Config.ARGB_8888, false);
+
+            if (snapshot == null)
+                throw new RuntimeException("Cannot create undo snapshot");
+        } catch (Exception e) {
+            if (edited != null && !edited.isRecycled())
+                edited.recycle();
+
+            if (snapshot != null && !snapshot.isRecycled())
+                snapshot.recycle();
+
+            Toast.makeText(this, "Edit failed: " + e.getMessage(),
+                Toast.LENGTH_LONG).show();
+            return;
+        }
+
         if (undoBitmap != null && !undoBitmap.isRecycled())
             undoBitmap.recycle();
 
-        undoBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, false);
-
-        Bitmap edited = Bitmap.createBitmap(
-            pixels, w, h, Bitmap.Config.ARGB_8888);
-
-        bitmap.recycle();
+        Bitmap previous = bitmap;
+        undoBitmap = snapshot;
         bitmap = edited;
-        image.setImageBitmap(bitmap);
+        image.setImageBitmap(edited);
         image.setImageMatrix(imageMatrix);
 
-        cutMode = false;
+        if (previous != edited && !previous.isRecycled())
+            previous.recycle();
+
+        setCutMode(false);
         info.setText("Background removed • " + tail +
             " pixels • Undo available");
 
@@ -565,15 +632,20 @@ public class TextureEditorActivity extends Activity {
             return;
         }
 
-        if (bitmap != null && !bitmap.isRecycled())
-            bitmap.recycle();
-
-        bitmap = undoBitmap;
+        Bitmap previous = bitmap;
+        Bitmap restored = undoBitmap;
         undoBitmap = null;
+        bitmap = restored;
 
-        image.setImageBitmap(bitmap);
+        image.setImageBitmap(restored);
         image.setImageMatrix(imageMatrix);
-        cutMode = false;
+
+        if (previous != null && previous != restored &&
+            !previous.isRecycled()) {
+            previous.recycle();
+        }
+
+        setCutMode(false);
 
         info.setText(bitmap.getWidth() + " × " +
             bitmap.getHeight() + " px • Cut undone");
