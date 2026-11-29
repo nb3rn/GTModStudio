@@ -1,7 +1,6 @@
 package com.gtmodstudio.app.viewer.rage;
 
 import java.io.IOException;
-import java.util.Arrays;
 import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
 
@@ -40,83 +39,47 @@ public final class Rsc7Resource {
             throw new IOException("Invalid RSC7 size.");
         }
 
-        int expectedSize = (int) totalSize;
-
-        // Inflate directly from the original file.
-        // No intermediate compressed-body copy is needed.
-        byte[] data = decompress(
+        byte[][] sections = decompress(
                 fileData,
                 16,
                 fileData.length - 16,
-                expectedSize
+                (int) header.systemSize,
+                (int) header.graphicsSize
         );
 
-        int systemSize = (int) header.systemSize;
-
-        byte[] system = Arrays.copyOfRange(
-                data, 0, systemSize);
-
-        byte[] graphics = Arrays.copyOfRange(
-                data, systemSize, expectedSize);
-
-        return new Rsc7Resource(header, system, graphics);
+        return new Rsc7Resource(
+                header,
+                sections[0],
+                sections[1]
+        );
     }
 
-    private static byte[] decompress(
+    private static byte[][] decompress(
             byte[] input,
             int inputOffset,
             int inputLength,
-            int expectedSize) throws IOException {
+            int systemSize,
+            int graphicsSize) throws IOException {
 
-        if (expectedSize <= 0) {
+        if (systemSize <= 0 || graphicsSize < 0) {
             throw new IOException("Invalid decompressed size.");
         }
 
-        // Allocate exactly the expected output size.
-        byte[] output = new byte[expectedSize];
+        // Inflate directly into the final section arrays.
+        // Avoid a temporary combined output array and copies.
+        byte[] system = new byte[systemSize];
+        byte[] graphics = new byte[graphicsSize];
 
         Inflater inflater = new Inflater(true);
 
         try {
             inflater.setInput(input, inputOffset, inputLength);
 
-            int offset = 0;
+            inflateSection(inflater, system);
+            inflateSection(inflater, graphics);
 
-            while (offset < expectedSize &&
-                    !inflater.finished()) {
-
-                int count;
-
-                try {
-                    count = inflater.inflate(
-                            output,
-                            offset,
-                            expectedSize - offset
-                    );
-                } catch (DataFormatException e) {
-                    throw new IOException(
-                            "Invalid RSC7 DEFLATE stream.", e);
-                }
-
-                offset += count;
-
-                if (count == 0 && !inflater.finished()) {
-                    if (inflater.needsDictionary()) {
-                        throw new IOException(
-                                "RSC7 requires a dictionary.");
-                    }
-
-                    if (inflater.needsInput()) {
-                        throw new IOException(
-                                "Incomplete RSC7 DEFLATE stream.");
-                    }
-
-                    throw new IOException(
-                            "RSC7 decompression stalled.");
-                }
-            }
-
-            // Probe one byte to detect output larger than the header size.
+            // Probe one byte to detect output larger than
+            // the sizes declared by the RSC7 header.
             if (!inflater.finished()) {
                 byte[] probe = new byte[1];
 
@@ -140,16 +103,57 @@ public final class Rsc7Resource {
                         "Incomplete RSC7 DEFLATE stream.");
             }
 
-            if (offset != expectedSize) {
-                throw new IOException(
-                        "RSC7 size mismatch. Expected "
-                        + expectedSize + ", got " + offset);
-            }
-
-            return output;
+            return new byte[][] { system, graphics };
 
         } finally {
             inflater.end();
+        }
+    }
+
+    private static void inflateSection(
+            Inflater inflater,
+            byte[] output) throws IOException {
+
+        int offset = 0;
+
+        while (offset < output.length &&
+                !inflater.finished()) {
+
+            int count;
+
+            try {
+                count = inflater.inflate(
+                        output,
+                        offset,
+                        output.length - offset
+                );
+            } catch (DataFormatException e) {
+                throw new IOException(
+                        "Invalid RSC7 DEFLATE stream.", e);
+            }
+
+            offset += count;
+
+            if (count == 0 && !inflater.finished()) {
+                if (inflater.needsDictionary()) {
+                    throw new IOException(
+                            "RSC7 requires a dictionary.");
+                }
+
+                if (inflater.needsInput()) {
+                    throw new IOException(
+                            "Incomplete RSC7 DEFLATE stream.");
+                }
+
+                throw new IOException(
+                        "RSC7 decompression stalled.");
+            }
+        }
+
+        if (offset != output.length) {
+            throw new IOException(
+                    "RSC7 size mismatch. Expected "
+                    + output.length + ", got " + offset);
         }
     }
 }

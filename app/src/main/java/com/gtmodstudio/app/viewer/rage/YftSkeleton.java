@@ -9,9 +9,9 @@ public final class YftSkeleton {
     public final List<YftBone> bones;
 
     public YftSkeleton(List<YftBone> bones) {
-        if (bones == null || bones.isEmpty()) {
+        if (bones == null) {
             throw new IllegalArgumentException(
-                    "Skeleton has no bones.");
+                    "Skeleton list is null.");
         }
 
         List<YftBone> copy = new ArrayList<>(bones.size());

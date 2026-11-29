@@ -13,6 +13,7 @@ import android.opengl.Matrix;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.ShortBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -42,6 +43,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         final int triangleStart;
         final int triangleCount;
         final int[] triangleBones;
+        final ShortBuffer wireframeEdges;
         volatile boolean visible = true;
         volatile boolean deleted = false;
         volatile float offsetX = 0f;
@@ -50,13 +52,15 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
         YftMeshState(int index, int vertexStart, int vertexCount,
                      int triangleStart, int triangleCount,
-                     int[] triangleBones) {
+                     int[] triangleBones,
+                     ShortBuffer wireframeEdges) {
             this.index = index;
             this.vertexStart = vertexStart;
             this.vertexCount = vertexCount;
             this.triangleStart = triangleStart;
             this.triangleCount = triangleCount;
             this.triangleBones = triangleBones;
+            this.wireframeEdges = wireframeEdges;
         }
     }
 
@@ -416,7 +420,8 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             states.add(new YftMeshState(
                 i, vertexStart, mesh.getVertexCount(),
                 triangleStart, mesh.getTriangleCount(),
-                triangleBones
+                triangleBones,
+                createYftWireframeEdges(mesh)
             ));
 
             vertexStart += mesh.getVertexCount();
@@ -721,6 +726,32 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
     }
 
     private void drawYftRange(
+            YftMeshState state,
+            int runStart,
+            int first,
+            int count,
+            boolean wireframe,
+            boolean indexedWireframe) {
+
+        if (count <= 0) return;
+
+        if (wireframe && indexedWireframe) {
+            ShortBuffer edges = state.wireframeEdges;
+            edges.position(runStart * 6);
+
+            GLES20.glDrawElements(
+                GLES20.GL_LINES,
+                (count / 3) * 6,
+                GLES20.GL_UNSIGNED_SHORT,
+                edges
+            );
+            return;
+        }
+
+        drawYftRange(first, count, wireframe);
+    }
+
+    private void drawYftRange(
             int first, int count, boolean wireframe) {
         if (count <= 0) return;
 
@@ -805,6 +836,49 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         buffer.put(data);
         buffer.position(0);
         return buffer;
+    }
+
+    private static ShortBuffer createYftWireframeEdges(YftMesh mesh) {
+        if (mesh == null || mesh.indices == null ||
+                mesh.indices.length == 0 ||
+                mesh.indices.length % 3 != 0) {
+            return null;
+        }
+
+        for (int index : mesh.indices) {
+            if (index < 0 || index > 65535) {
+                return null;
+            }
+        }
+
+        long byteCount = (long) mesh.indices.length * 4L;
+        if (byteCount <= 0 || byteCount > Integer.MAX_VALUE) {
+            return null;
+        }
+
+        ByteBuffer bytes;
+        try {
+            bytes = ByteBuffer
+                .allocateDirect((int) byteCount)
+                .order(ByteOrder.nativeOrder());
+        } catch (OutOfMemoryError error) {
+            return null;
+        }
+
+        ShortBuffer edges = bytes.asShortBuffer();
+
+        for (int i = 0; i < mesh.indices.length; i += 3) {
+            short a = (short) mesh.indices[i];
+            short b = (short) mesh.indices[i + 1];
+            short c = (short) mesh.indices[i + 2];
+
+            edges.put(a).put(b);
+            edges.put(b).put(c);
+            edges.put(c).put(a);
+        }
+
+        edges.position(0);
+        return edges;
     }
 
     private int compileShader(int type, String source) {
@@ -1082,6 +1156,40 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             for (YftMeshState state : yftStates) {
                 if (!state.visible || state.deleted) continue;
 
+                boolean indexedWireframe =
+                    wireframe &&
+                    points != null &&
+                    state.wireframeEdges != null;
+
+                if (wireframe) {
+                    if (indexedWireframe) {
+                        points.position(state.vertexStart * 3);
+                        GLES20.glVertexAttribPointer(
+                            positionHandle, 3, GLES20.GL_FLOAT,
+                            false, 0, points
+                        );
+
+                        GLES20.glDisableVertexAttribArray(normalHandle);
+                        GLES20.glVertexAttrib3f(
+                            normalHandle, 0f, 0f, 1f
+                        );
+                    } else {
+                        vertices.position(0);
+                        normals.position(0);
+
+                        GLES20.glVertexAttribPointer(
+                            positionHandle, 3, GLES20.GL_FLOAT,
+                            false, 0, vertices
+                        );
+
+                        GLES20.glEnableVertexAttribArray(normalHandle);
+                        GLES20.glVertexAttribPointer(
+                            normalHandle, 3, GLES20.GL_FLOAT,
+                            false, 0, normals
+                        );
+                    }
+                }
+
                 ArrayList<YftBoneState> bones = frameBones;
                 int runStart = -1;
                 int runBone = -1;
@@ -1117,7 +1225,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
                                 ? bones.get(runBone) : null;
 
                         useYftMeshMatrix(state, runState);
-                        drawYftRange(first, count, wireframe);
+                        drawYftRange(state, runStart, first, count, wireframe, indexedWireframe);
 
                         runStart = t;
                         runBone = groupBone;
@@ -1131,7 +1239,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
                                 ? bones.get(runBone) : null;
 
                         useYftMeshMatrix(state, runState);
-                        drawYftRange(first, count, wireframe);
+                        drawYftRange(state, runStart, first, count, wireframe, indexedWireframe);
 
                         runStart = -1;
                         runBone = -1;
@@ -1141,7 +1249,22 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
             if (wireframe) {
                 GLES20.glEnable(GLES20.GL_CULL_FACE);
+
+                vertices.position(0);
+                normals.position(0);
+
+                GLES20.glVertexAttribPointer(
+                    positionHandle, 3, GLES20.GL_FLOAT,
+                    false, 0, vertices
+                );
+
+                GLES20.glEnableVertexAttribArray(normalHandle);
+                GLES20.glVertexAttribPointer(
+                    normalHandle, 3, GLES20.GL_FLOAT,
+                    false, 0, normals
+                );
             }
+
             GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
         }
 
