@@ -1430,7 +1430,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         if (frameBones != null && !frameBones.isEmpty()) {
             GLES20.glDisable(GLES20.GL_DEPTH_TEST);
             GLES20.glDisableVertexAttribArray(positionHandle);
-            GLES20.glVertexAttrib3f(positionHandle, 0f, 0f, 0f);
+            GLES20.glVertexAttrib3f(positionHandle, 0.3f, 0.3f, 0.3f);
             GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
             GLES20.glUniform4f(colorHandle, 0f, 1f, 0f, 1f);
             GLES20.glUniform1f(pointSizeHandle, 24f);
