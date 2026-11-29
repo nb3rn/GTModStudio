@@ -25,6 +25,7 @@ import com.gtmodstudio.app.ProjectSession;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicLong;
 
 import java.io.InputStream;
 import java.io.ByteArrayOutputStream;
@@ -61,6 +62,7 @@ public class ModelViewerActivity extends Activity {
     private boolean triangleDragUndoSaved = false;
     private boolean vertexDragActive = false;
     private boolean triangleDragActive = false;
+    private final AtomicLong yftLoadGeneration = new AtomicLong();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -1305,13 +1307,19 @@ public class ModelViewerActivity extends Activity {
                 lower.endsWith(".yft");
     }
 
+
     private void loadModel(Uri uri, String name) {
         if (name == null) return;
 
+        final long generation;
+        synchronized (yftLoadGeneration) {
+            generation = yftLoadGeneration.incrementAndGet();
+        }
+
         if (name.toLowerCase(Locale.ROOT).endsWith(".yft")) {
-            loadYft(uri, name);
+            loadYft(uri, name, generation);
         } else {
-            loadObj(uri, name);
+            loadObj(uri, name, generation);
         }
     }
 
@@ -1340,7 +1348,10 @@ public class ModelViewerActivity extends Activity {
         }
     }
 
-    private void loadObj(Uri uri, String name) {
+
+    private void loadObj(
+            Uri uri, String name, long generation) {
+
         fileName.setText("Loading " + name + "...");
 
         new Thread(() -> {
@@ -1348,27 +1359,56 @@ public class ModelViewerActivity extends Activity {
                     getContentResolver().openInputStream(uri)) {
 
                 if (input == null) {
-                    throw new java.io.IOException("Cannot open OBJ file.");
+                    throw new java.io.IOException(
+                        "Cannot open OBJ file.");
                 }
 
                 ObjModel model = ObjModel.load(input);
-                renderer.setModel(model);
 
-                runOnUiThread(() -> {
-                    glView.requestRender();
-            if (gizmoOverlay != null) gizmoOverlay.invalidate();
+                if (generation != yftLoadGeneration.get()) return;
 
-                    fileName.setText(
-                        name + "  •  " + model.vertexCount + " vertices"
-                    );
+                ModelRenderer.PreparedObjModel prepared =
+                    renderer.prepareObjModel(model);
 
-                    Toast.makeText(this,
-                        "3D model loaded!",
-                        Toast.LENGTH_SHORT).show();
+                if (generation != yftLoadGeneration.get()) return;
+
+                glView.queueEvent(() -> {
+                    synchronized (yftLoadGeneration) {
+                        if (generation != yftLoadGeneration.get()) return;
+                        renderer.installPreparedObjModel(prepared);
+                    }
+
+                    runOnUiThread(() -> {
+                        if (generation != yftLoadGeneration.get()) {
+                            return;
+                        }
+
+                        glView.requestRender();
+
+                        if (gizmoOverlay != null) {
+                            gizmoOverlay.invalidate();
+                        }
+
+                        yftPanel.setVisibility(View.GONE);
+                        yftPanelToggle.setVisibility(View.GONE);
+
+                        fileName.setText(
+                            name + "  •  " +
+                            model.vertexCount + " vertices"
+                        );
+
+                        Toast.makeText(this,
+                            "3D model loaded!",
+                            Toast.LENGTH_SHORT).show();
+                    });
                 });
 
             } catch (Exception e) {
                 runOnUiThread(() -> {
+                    if (generation != yftLoadGeneration.get()) {
+                        return;
+                    }
+
                     fileName.setText("Failed to load model");
 
                     Toast.makeText(this,
@@ -1379,7 +1419,9 @@ public class ModelViewerActivity extends Activity {
         }).start();
     }
 
-    private void loadYft(Uri uri, String name) {
+    private void loadYft(
+            Uri uri, String name, long generation) {
+
         fileName.setText("Loading " + name + "...");
 
         new Thread(() -> {
@@ -1387,7 +1429,8 @@ public class ModelViewerActivity extends Activity {
                     getContentResolver().openInputStream(uri)) {
 
                 if (input == null) {
-                    throw new java.io.IOException("Cannot open YFT file.");
+                    throw new java.io.IOException(
+                        "Cannot open YFT file.");
                 }
 
                 ByteArrayOutputStream output =
@@ -1400,41 +1443,63 @@ public class ModelViewerActivity extends Activity {
                     output.write(buffer, 0, count);
                 }
 
+                if (generation != yftLoadGeneration.get()) return;
+
                 Rsc7Resource resource =
-                        Rsc7Resource.parse(output.toByteArray());
+                    Rsc7Resource.parse(output.toByteArray());
 
                 YftModel yft = YftParser.parseModel(resource);
 
-                renderer.setYftModel(yft);
+                if (generation != yftLoadGeneration.get()) return;
 
-                runOnUiThread(() -> {
-                    glView.requestRender();
+                ModelRenderer.PreparedYftModel prepared =
+                    renderer.prepareYftModel(yft);
 
-                    if (gizmoOverlay != null) {
-                        gizmoOverlay.invalidate();
+                if (generation != yftLoadGeneration.get()) return;
+
+                glView.queueEvent(() -> {
+                    synchronized (yftLoadGeneration) {
+                        if (generation != yftLoadGeneration.get()) return;
+                        renderer.installPreparedYftModel(prepared);
                     }
 
-                    yftPanelToggle.setVisibility(View.VISIBLE);
-                    refreshYftMeshPanel();
+                    runOnUiThread(() -> {
+                        if (generation != yftLoadGeneration.get()) {
+                            return;
+                        }
 
-                    fileName.setText(
+                        glView.requestRender();
+
+                        if (gizmoOverlay != null) {
+                            gizmoOverlay.invalidate();
+                        }
+
+                        yftPanelToggle.setVisibility(View.VISIBLE);
+                        refreshYftMeshPanel();
+
+                        fileName.setText(
                             name + "  •  " +
                             yft.getMeshCount() + " meshes  •  " +
                             yft.getBoneCount() + " bones"
-                    );
+                        );
 
-                    Toast.makeText(this,
+                        Toast.makeText(this,
                             "YFT model loaded!",
                             Toast.LENGTH_SHORT).show();
+                    });
                 });
 
             } catch (Exception e) {
                 runOnUiThread(() -> {
+                    if (generation != yftLoadGeneration.get()) {
+                        return;
+                    }
+
                     fileName.setText("Failed to load YFT");
 
                     Toast.makeText(this,
-                            "YFT error: " + e.getMessage(),
-                            Toast.LENGTH_LONG).show();
+                        "YFT error: " + e.getMessage(),
+                        Toast.LENGTH_LONG).show();
                 });
             }
         }).start();

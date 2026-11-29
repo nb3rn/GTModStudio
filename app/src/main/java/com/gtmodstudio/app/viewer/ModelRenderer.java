@@ -124,6 +124,36 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         }
     }
 
+    // One coherent set of data consumed by the OpenGL render thread.
+    private static final class RenderFrameState {
+        final MeshBuffers mesh;
+        final ArrayList<YftMeshState> yftMeshes;
+        final ArrayList<YftBoneState> yftBones;
+        final FloatBuffer boneMarkers;
+
+        RenderFrameState(
+                MeshBuffers mesh,
+                ArrayList<YftMeshState> yftMeshes,
+                ArrayList<YftBoneState> yftBones,
+                FloatBuffer boneMarkers) {
+            this.mesh = mesh;
+            this.yftMeshes = yftMeshes;
+            this.yftBones = yftBones;
+            this.boneMarkers = boneMarkers;
+        }
+    }
+
+    private volatile RenderFrameState renderFrameState;
+
+    private void publishRenderFrameState() {
+        renderFrameState = new RenderFrameState(
+            meshBuffers,
+            yftMeshStates,
+            yftBoneStates,
+            yftBoneMarkers
+        );
+    }
+
     private final ArrayDeque<MeshSnapshot> undoStack =
         new ArrayDeque<>();
 
@@ -189,7 +219,76 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
     public ModelRenderer() {
     }
 
+
+    public static final class PreparedObjModel {
+        private final ObjModel model;
+        private final float[] editableVertices;
+        private final MeshBuffers meshBuffers;
+
+        private PreparedObjModel(
+                ObjModel model,
+                float[] editableVertices,
+                MeshBuffers meshBuffers) {
+            this.model = model;
+            this.editableVertices = editableVertices;
+            this.meshBuffers = meshBuffers;
+        }
+    }
+
+    public PreparedObjModel prepareObjModel(ObjModel newModel) {
+        if (newModel == null) return null;
+
+        float[] points = newModel.sourceVertices.clone();
+
+        MeshBuffers buffers = new MeshBuffers(
+            newModel,
+            createBuffer(newModel.vertices),
+            createBuffer(newModel.normals),
+            createBuffer(points)
+        );
+
+        return new PreparedObjModel(newModel, points, buffers);
+    }
+
+    public synchronized void installPreparedObjModel(
+            PreparedObjModel prepared) {
+        if (prepared == null) return;
+
+        yftMeshStates = null;
+        selectedYftMesh = -1;
+        yftSkeleton = null;
+        yftBoneStates = null;
+        selectedYftBone = -1;
+        yftBoneMarkers = null;
+
+        model = prepared.model;
+        editableVertices = prepared.editableVertices;
+        meshBuffers = prepared.meshBuffers;
+
+        rotationX = -15f;
+        rotationY = 25f;
+        zoom = 4f;
+        panX = 0f;
+        panY = 0f;
+        modelOffsetX = 0f;
+        modelOffsetY = 0f;
+        modelOffsetZ = 0f;
+        orthographicView = false;
+        selectedVertex = -1;
+        selectedTriangle = -1;
+        selectedVertices.clear();
+        selectedTriangles.clear();
+        undoStack.clear();
+
+        publishRenderFrameState();
+    }
+
     public synchronized void setModel(ObjModel newModel) {
+        setModelInternal(newModel, true);
+    }
+
+    private void setModelInternal(
+            ObjModel newModel, boolean publish) {
         if (newModel == null) return;
 
         yftMeshStates = null;
@@ -226,22 +325,64 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         selectedVertices.clear();
         selectedTriangles.clear();
         undoStack.clear();
+
+        if (publish) {
+            publishRenderFrameState();
+        }
     }
 
-    public synchronized void setYftModel(YftModel yft)
+
+    public static final class PreparedYftModel {
+        private final ObjModel model;
+        private final float[] editableVertices;
+        private final MeshBuffers meshBuffers;
+        private final ArrayList<YftMeshState> meshStates;
+        private final ArrayList<YftBoneState> boneStates;
+        private final YftSkeleton skeleton;
+        private final FloatBuffer boneMarkers;
+
+        private PreparedYftModel(
+                ObjModel model,
+                float[] editableVertices,
+                MeshBuffers meshBuffers,
+                ArrayList<YftMeshState> meshStates,
+                ArrayList<YftBoneState> boneStates,
+                YftSkeleton skeleton,
+                FloatBuffer boneMarkers) {
+            this.model = model;
+            this.editableVertices = editableVertices;
+            this.meshBuffers = meshBuffers;
+            this.meshStates = meshStates;
+            this.boneStates = boneStates;
+            this.skeleton = skeleton;
+            this.boneMarkers = boneMarkers;
+        }
+    }
+
+    public PreparedYftModel prepareYftModel(YftModel yft)
             throws java.io.IOException {
-        if (yft == null || yft.meshes == null || yft.meshes.isEmpty()) {
+
+        if (yft == null || yft.meshes == null ||
+                yft.meshes.isEmpty()) {
             throw new java.io.IOException("YFT has no meshes.");
         }
 
         for (YftMesh mesh : yft.meshes) {
             if (mesh == null) {
-                throw new java.io.IOException("YFT contains an empty mesh.");
+                throw new java.io.IOException(
+                    "YFT contains an empty mesh.");
             }
         }
 
         ObjModel combined = YftModelConverter.toObjModel(yft);
-        setModel(combined);
+        float[] points = combined.sourceVertices.clone();
+
+        MeshBuffers buffers = new MeshBuffers(
+            combined,
+            createBuffer(combined.vertices),
+            createBuffer(combined.normals),
+            createBuffer(points)
+        );
 
         ArrayList<YftMeshState> states = new ArrayList<>();
         int vertexStart = 0;
@@ -249,12 +390,14 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
         for (int i = 0; i < yft.meshes.size(); i++) {
             YftMesh mesh = yft.meshes.get(i);
+            int[] triangleBones =
+                new int[mesh.getTriangleCount()];
 
-            int[] triangleBones = new int[mesh.getTriangleCount()];
             java.util.Arrays.fill(triangleBones, -1);
 
             if (mesh.hasSkinning()) {
-                for (int t = 0; t < mesh.getTriangleCount(); t++) {
+                for (int t = 0;
+                        t < mesh.getTriangleCount(); t++) {
                     int indexOffset = t * 3;
 
                     int a = getYftVertexBone(
@@ -271,11 +414,8 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             }
 
             states.add(new YftMeshState(
-                i,
-                vertexStart,
-                mesh.getVertexCount(),
-                triangleStart,
-                mesh.getTriangleCount(),
+                i, vertexStart, mesh.getVertexCount(),
+                triangleStart, mesh.getTriangleCount(),
                 triangleBones
             ));
 
@@ -283,44 +423,42 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             triangleStart += mesh.getTriangleCount();
         }
 
-        yftMeshStates = states;
-        selectedYftMesh = states.isEmpty() ? -1 : 0;
-
-        yftSkeleton = yft.skeleton;
-        ArrayList<YftBoneState> boneStates = new ArrayList<>();
+        ArrayList<YftBoneState> bones = new ArrayList<>();
 
         if (yft.skeleton != null) {
-            for (int i = 0; i < yft.skeleton.getBoneCount(); i++) {
-                boneStates.add(new YftBoneState(
+            for (int i = 0;
+                    i < yft.skeleton.getBoneCount(); i++) {
+                bones.add(new YftBoneState(
                     i, yft.skeleton.getBone(i)));
             }
         }
 
-        // Calculate each bone marker from its actual skinned vertices.
-        float[] sums = new float[boneStates.size() * 3];
-        int[] counts = new int[boneStates.size()];
-        float[] source = combined.sourceVertices;
-
+        float[] sums = new float[bones.size() * 3];
+        int[] counts = new int[bones.size()];
         int sourceVertexStart = 0;
+
         for (YftMesh mesh : yft.meshes) {
             if (mesh.hasSkinning()) {
-                for (int v = 0; v < mesh.getVertexCount(); v++) {
+                for (int v = 0;
+                        v < mesh.getVertexCount(); v++) {
                     int bone = getYftVertexBone(mesh, v);
 
-                    if (bone < 0 || bone >= boneStates.size()) {
+                    if (bone < 0 || bone >= bones.size()) {
                         continue;
                     }
 
-                    int sourceOffset = (sourceVertexStart + v) * 3;
+                    int sourceOffset =
+                        (sourceVertexStart + v) * 3;
+
                     if (sourceOffset < 0 ||
-                            sourceOffset + 2 >= source.length) {
+                            sourceOffset + 2 >= points.length) {
                         continue;
                     }
 
                     int sumOffset = bone * 3;
-                    sums[sumOffset] += source[sourceOffset];
-                    sums[sumOffset + 1] += source[sourceOffset + 1];
-                    sums[sumOffset + 2] += source[sourceOffset + 2];
+                    sums[sumOffset] += points[sourceOffset];
+                    sums[sumOffset + 1] += points[sourceOffset + 1];
+                    sums[sumOffset + 2] += points[sourceOffset + 2];
                     counts[bone]++;
                 }
             }
@@ -328,9 +466,9 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             sourceVertexStart += mesh.getVertexCount();
         }
 
-        float[] markerPositions = new float[boneStates.size() * 3];
+        float[] markerPositions = new float[bones.size() * 3];
 
-        for (int i = 0; i < boneStates.size(); i++) {
+        for (int i = 0; i < bones.size(); i++) {
             if (counts[i] <= 0) continue;
 
             int offset = i * 3;
@@ -347,14 +485,59 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             markerPositions[offset] = x;
             markerPositions[offset + 1] = y;
             markerPositions[offset + 2] = z;
-            boneStates.get(i).hasMarker = true;
+            bones.get(i).hasMarker = true;
         }
 
-        yftBoneMarkers = boneStates.isEmpty()
+        FloatBuffer markers = bones.isEmpty()
             ? null : createBuffer(markerPositions);
 
-        yftBoneStates = boneStates;
-        selectedYftBone = boneStates.isEmpty() ? -1 : 0;
+        return new PreparedYftModel(
+            combined, points, buffers, states, bones,
+            yft.skeleton, markers
+        );
+    }
+
+    public synchronized void installPreparedYftModel(
+            PreparedYftModel prepared) {
+
+        if (prepared == null) return;
+
+        model = prepared.model;
+        editableVertices = prepared.editableVertices;
+        meshBuffers = prepared.meshBuffers;
+
+        yftMeshStates = prepared.meshStates;
+        selectedYftMesh = prepared.meshStates.isEmpty() ? -1 : 0;
+
+        yftSkeleton = prepared.skeleton;
+        yftBoneStates = prepared.boneStates;
+        selectedYftBone = prepared.boneStates.isEmpty() ? -1 : 0;
+
+        yftBoneMarkers = prepared.boneMarkers;
+
+        rotationX = -15f;
+        rotationY = 25f;
+        zoom = 4f;
+        panX = 0f;
+        panY = 0f;
+
+        modelOffsetX = 0f;
+        modelOffsetY = 0f;
+        modelOffsetZ = 0f;
+        orthographicView = false;
+
+        selectedVertex = -1;
+        selectedTriangle = -1;
+        selectedVertices.clear();
+        selectedTriangles.clear();
+        undoStack.clear();
+
+        publishRenderFrameState();
+    }
+
+    public synchronized void setYftModel(YftModel yft)
+            throws java.io.IOException {
+        installPreparedYftModel(prepareYftModel(yft));
     }
 
     public synchronized int getYftMeshCount() {
@@ -825,7 +1008,13 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             GLES20.GL_DEPTH_BUFFER_BIT
         );
 
-        MeshBuffers mesh = meshBuffers;
+        RenderFrameState frame = renderFrameState;
+
+        if (frame == null) {
+            return;
+        }
+
+        MeshBuffers mesh = frame.mesh;
 
         if (mesh == null) {
             return;
@@ -866,7 +1055,8 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
         GLES20.glUniform4f(colorHandle, 0.72f, 0.82f, 0.9f, 1f);
 
-        ArrayList<YftMeshState> yftStates = yftMeshStates;
+        ArrayList<YftMeshState> yftStates = frame.yftMeshes;
+        ArrayList<YftBoneState> frameBones = frame.yftBones;
 
         if (yftStates == null) {
             if (wireframe) {
@@ -892,7 +1082,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             for (YftMeshState state : yftStates) {
                 if (!state.visible || state.deleted) continue;
 
-                ArrayList<YftBoneState> bones = yftBoneStates;
+                ArrayList<YftBoneState> bones = frameBones;
                 int runStart = -1;
                 int runBone = -1;
 
@@ -1061,8 +1251,8 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         }
 
         // Draw bone markers above the model.
-        FloatBuffer markerBuffer = yftBoneMarkers;
-        ArrayList<YftBoneState> markerStates = yftBoneStates;
+        FloatBuffer markerBuffer = frame.boneMarkers;
+        ArrayList<YftBoneState> markerStates = frameBones;
 
         if (markerBuffer != null && markerStates != null) {
             GLES20.glDisable(GLES20.GL_DEPTH_TEST);
@@ -1342,6 +1532,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         model = updated;
         editableVertices = source.clone();
         meshBuffers = buffers;
+        publishRenderFrameState();
         selectedVertex = -1;
         selectedTriangle = -1;
         selectedVertices.clear();
@@ -1531,6 +1722,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
         editableVertices = points;
         meshBuffers = updated;
+        publishRenderFrameState();
 
         return true;
     }
@@ -1721,6 +1913,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             createBuffer(points)
         );
         editableVertices = points;
+        publishRenderFrameState();
         return true;
     }
 
