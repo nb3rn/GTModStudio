@@ -1379,6 +1379,7 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
 
         if (markerBuffer != null && markerStates != null) {
             GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+            GLES20.glDisableVertexAttribArray(positionHandle);
             GLES20.glDisableVertexAttribArray(normalHandle);
             GLES20.glVertexAttrib3f(normalHandle, 0f, 0f, 1f);
 
@@ -1389,10 +1390,22 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
                     continue;
                 }
 
+                float x = markerBuffer.get(i * 3);
+                float y = markerBuffer.get(i * 3 + 1);
+                float z = markerBuffer.get(i * 3 + 2);
+
+                if (!Float.isFinite(x) ||
+                        !Float.isFinite(y) ||
+                        !Float.isFinite(z)) {
+                    continue;
+                }
+
                 System.arraycopy(mvp, 0, meshMvp, 0, 16);
                 Matrix.translateM(
                     meshMvp, 0,
-                    bone.offsetX, bone.offsetY, bone.offsetZ
+                    x + bone.offsetX,
+                    y + bone.offsetY,
+                    z + bone.offsetZ
                 );
 
                 GLES20.glUniformMatrix4fv(
@@ -1411,30 +1424,16 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
                     GLES20.glUniform1f(pointSizeHandle, 9f);
                 }
 
-                markerBuffer.position(i * 3);
-                GLES20.glVertexAttribPointer(
-                    positionHandle, 3, GLES20.GL_FLOAT,
-                    false, 0, markerBuffer
+                GLES20.glVertexAttrib3f(
+                    positionHandle, 0f, 0f, 0f
                 );
                 GLES20.glDrawArrays(GLES20.GL_POINTS, 0, 1);
             }
 
-            markerBuffer.position(0);
             GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
             GLES20.glUniform1f(pointSizeHandle, 18f);
+            GLES20.glEnableVertexAttribArray(positionHandle);
             GLES20.glEnableVertexAttribArray(normalHandle);
-            GLES20.glEnable(GLES20.GL_DEPTH_TEST);
-        }
-
-        // TEMPORARY YFT MARKER PIPELINE TEST.
-        if (frameBones != null && !frameBones.isEmpty()) {
-            GLES20.glDisable(GLES20.GL_DEPTH_TEST);
-            GLES20.glDisableVertexAttribArray(positionHandle);
-            GLES20.glVertexAttrib3f(positionHandle, 0.3f, 0.3f, 0.3f);
-            GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
-            GLES20.glUniform4f(colorHandle, 0f, 1f, 0f, 1f);
-            GLES20.glUniform1f(pointSizeHandle, 24f);
-            GLES20.glDrawArrays(GLES20.GL_POINTS, 0, 1);
             GLES20.glEnable(GLES20.GL_DEPTH_TEST);
         }
 
