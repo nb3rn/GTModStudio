@@ -165,6 +165,8 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
     private int positionHandle, normalHandle;
     private int mvpHandle, colorHandle, lightHandle;
     private int pointSizeHandle;
+    private FloatBuffer boneCubeVertices;
+    private FloatBuffer boneCubeNormals;
 
     private final float[] projection = new float[16];
     private final float[] view = new float[16];
@@ -838,6 +840,48 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         return buffer;
     }
 
+    private static float[][] createBoneCubeGeometry(float size) {
+        float s = size;
+        float[] positions = new float[36 * 3];
+        float[] normals = new float[36 * 3];
+
+        float[][][] faces = {
+            {{-s,-s,s}, {s,-s,s}, {s,s,s}, {-s,s,s}},
+            {{s,-s,-s}, {-s,-s,-s}, {-s,s,-s}, {s,s,-s}},
+            {{s,-s,s}, {s,-s,-s}, {s,s,-s}, {s,s,s}},
+            {{-s,-s,-s}, {-s,-s,s}, {-s,s,s}, {-s,s,-s}},
+            {{-s,s,s}, {s,s,s}, {s,s,-s}, {-s,s,-s}},
+            {{-s,-s,-s}, {s,-s,-s}, {s,-s,s}, {-s,-s,s}}
+        };
+
+        float[][] faceNormals = {
+            {0f, 0f, 1f}, {0f, 0f, -1f},
+            {1f, 0f, 0f}, {-1f, 0f, 0f},
+            {0f, 1f, 0f}, {0f, -1f, 0f}
+        };
+
+        int[] order = {0, 1, 2, 0, 2, 3};
+        int out = 0;
+
+        for (int f = 0; f < faces.length; f++) {
+            for (int index : order) {
+                float[] v = faces[f][index];
+                float[] n = faceNormals[f];
+
+                positions[out] = v[0];
+                positions[out + 1] = v[1];
+                positions[out + 2] = v[2];
+
+                normals[out] = n[0];
+                normals[out + 1] = n[1];
+                normals[out + 2] = n[2];
+                out += 3;
+            }
+        }
+
+        return new float[][] {positions, normals};
+    }
+
     private static ShortBuffer createYftWireframeEdges(YftMesh mesh) {
         if (mesh == null || mesh.indices == null ||
                 mesh.indices.length == 0 ||
@@ -943,6 +987,10 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
         GLES20.glEnable(GLES20.GL_CULL_FACE);
         GLES20.glCullFace(GLES20.GL_BACK);
         createProgram();
+
+        float[][] cube = createBoneCubeGeometry(0.018f);
+        boneCubeVertices = createBuffer(cube[0]);
+        boneCubeNormals = createBuffer(cube[1]);
     }
 
     @Override
@@ -1373,15 +1421,30 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
             GLES20.glEnable(GLES20.GL_DEPTH_TEST);
         }
 
-        // Draw bone markers above the model.
+        // Draw actual 3D bone cubes above the model.
         FloatBuffer markerBuffer = frame.boneMarkers;
         ArrayList<YftBoneState> markerStates = frameBones;
 
-        if (markerBuffer != null && markerStates != null) {
+        if (markerBuffer != null && markerStates != null &&
+                boneCubeVertices != null && boneCubeNormals != null) {
+
             GLES20.glDisable(GLES20.GL_DEPTH_TEST);
-            GLES20.glDisableVertexAttribArray(positionHandle);
-            GLES20.glDisableVertexAttribArray(normalHandle);
-            GLES20.glVertexAttrib3f(normalHandle, 0f, 0f, 1f);
+            GLES20.glDisable(GLES20.GL_CULL_FACE);
+
+            boneCubeVertices.position(0);
+            boneCubeNormals.position(0);
+
+            GLES20.glEnableVertexAttribArray(positionHandle);
+            GLES20.glEnableVertexAttribArray(normalHandle);
+
+            GLES20.glVertexAttribPointer(
+                positionHandle, 3, GLES20.GL_FLOAT,
+                false, 0, boneCubeVertices
+            );
+            GLES20.glVertexAttribPointer(
+                normalHandle, 3, GLES20.GL_FLOAT,
+                false, 0, boneCubeNormals
+            );
 
             for (int i = 0; i < markerStates.size(); i++) {
                 YftBoneState bone = markerStates.get(i);
@@ -1390,9 +1453,14 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
                     continue;
                 }
 
-                float x = markerBuffer.get(i * 3);
-                float y = markerBuffer.get(i * 3 + 1);
-                float z = markerBuffer.get(i * 3 + 2);
+                int offset = i * 3;
+                if (offset + 2 >= markerBuffer.limit()) {
+                    continue;
+                }
+
+                float x = markerBuffer.get(offset);
+                float y = markerBuffer.get(offset + 1);
+                float z = markerBuffer.get(offset + 2);
 
                 if (!Float.isFinite(x) ||
                         !Float.isFinite(y) ||
@@ -1416,24 +1484,21 @@ public class ModelRenderer implements GLSurfaceView.Renderer {
                     GLES20.glUniform4f(
                         colorHandle, 1f, 0.48f, 0.05f, 1f
                     );
-                    GLES20.glUniform1f(pointSizeHandle, 14f);
                 } else {
                     GLES20.glUniform4f(
                         colorHandle, 1f, 0.82f, 0.08f, 1f
                     );
-                    GLES20.glUniform1f(pointSizeHandle, 9f);
                 }
 
-                GLES20.glVertexAttrib3f(
-                    positionHandle, 0f, 0f, 0f
-                );
-                GLES20.glDrawArrays(GLES20.GL_POINTS, 0, 1);
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 36);
             }
 
-            GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
-            GLES20.glUniform1f(pointSizeHandle, 18f);
-            GLES20.glEnableVertexAttribArray(positionHandle);
-            GLES20.glEnableVertexAttribArray(normalHandle);
+            System.arraycopy(mvp, 0, meshMvp, 0, 16);
+            GLES20.glUniformMatrix4fv(
+                mvpHandle, 1, false, mvp, 0
+            );
+
+            GLES20.glEnable(GLES20.GL_CULL_FACE);
             GLES20.glEnable(GLES20.GL_DEPTH_TEST);
         }
 
