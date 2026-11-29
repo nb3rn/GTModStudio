@@ -88,8 +88,29 @@ public final class YftSkeletonParser {
 
         long recordsAddress = b.getLong(skeletonOffset);
 
-        int recordsOffset = resolve(
-                b, recordsAddress, (long) count * RECORD_SIZE);
+        // The records pointer may start at a non-zero bone index.
+        int recordsPointerOffset = resolve(
+                b, recordsAddress, RECORD_SIZE);
+
+        long firstStoredIndex = Integer.toUnsignedLong(
+                b.getInt(recordsPointerOffset + 4));
+
+        if (firstStoredIndex >= count) {
+            throw new IOException("Invalid first bone record index.");
+        }
+
+        long recordsOffsetLong = recordsPointerOffset
+                - firstStoredIndex * RECORD_SIZE;
+
+        if (recordsOffsetLong < 0 ||
+                recordsOffsetLong > Integer.MAX_VALUE) {
+            throw new IOException("Invalid bone records base.");
+        }
+
+        int recordsOffset = (int) recordsOffsetLong;
+        requireRange(b, recordsOffset, count * RECORD_SIZE);
+
+        long recordsBaseAddress = SYSTEM_BASE + recordsOffset;
 
         int metadataOffset = resolve(
                 b, metadataAddress, (long) count * METADATA_SIZE);
@@ -120,7 +141,7 @@ public final class YftSkeletonParser {
                 continue;
             }
 
-            long relative = parentAddress - recordsAddress;
+            long relative = parentAddress - recordsBaseAddress;
 
             if (relative < 0 ||
                     relative % RECORD_SIZE != 0 ||

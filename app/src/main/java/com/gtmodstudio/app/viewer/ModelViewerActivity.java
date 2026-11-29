@@ -132,134 +132,141 @@ public class ModelViewerActivity extends Activity {
             }
         }
 
-        TextView boneTitle = text("BONES", 11, green);
-        yftMeshRows.addView(boneTitle,
-            new LinearLayout.LayoutParams(-1, dp(38)));
-
-        Button deleteBone = button("DELETE SELECTED BONE");
-        deleteBone.setTextSize(10);
-        yftMeshRows.addView(deleteBone,
-            new LinearLayout.LayoutParams(-1, dp(42)));
-
-        deleteBone.setOnClickListener(v -> {
-            if (renderer.deleteSelectedYftBone()) {
-                refreshYftMeshPanel();
-                glView.requestRender();
-                hint.setText("Bone deleted for this viewer session only");
-            } else {
-                Toast.makeText(this, "Select a visible bone first.",
-                    Toast.LENGTH_SHORT).show();
-            }
-        });
-
-        TextView boneMoveLabel =
-            text("MOVE SELECTED BONE (STEP 0.05)", 9, green);
-        yftMeshRows.addView(boneMoveLabel,
-            new LinearLayout.LayoutParams(-1, dp(30)));
-
-        for (int axis = 0; axis < 3; axis++) {
-            final int axisIndex = axis;
-            String axisName = axis == 0 ? "X" : axis == 1 ? "Y" : "Z";
-
-            LinearLayout moveRow = new LinearLayout(this);
-            moveRow.setGravity(Gravity.CENTER_VERTICAL);
-            moveRow.setOrientation(LinearLayout.HORIZONTAL);
-
-            Button minus = button(axisName + " -");
-            minus.setTextSize(10);
-            moveRow.addView(minus,
-                new LinearLayout.LayoutParams(0, dp(38), 1));
-
-            Button plus = button(axisName + " +");
-            plus.setTextSize(10);
-            moveRow.addView(plus,
-                new LinearLayout.LayoutParams(0, dp(38), 1));
-
-            minus.setOnClickListener(v -> {
-                float step = -0.05f;
-                if (renderer.moveSelectedYftBone(
-                        axisIndex == 0 ? step : 0f,
-                        axisIndex == 1 ? step : 0f,
-                        axisIndex == 2 ? step : 0f)) {
-                    glView.requestRender();
-                    hint.setText("Bone moved " + axisName + " -0.05");
-                } else {
-                    Toast.makeText(this, "Select a visible bone first.",
-                        Toast.LENGTH_SHORT).show();
-                }
-            });
-
-            plus.setOnClickListener(v -> {
-                float step = 0.05f;
-                if (renderer.moveSelectedYftBone(
-                        axisIndex == 0 ? step : 0f,
-                        axisIndex == 1 ? step : 0f,
-                        axisIndex == 2 ? step : 0f)) {
-                    glView.requestRender();
-                    hint.setText("Bone moved " + axisName + " +0.05");
-                } else {
-                    Toast.makeText(this, "Select a visible bone first.",
-                        Toast.LENGTH_SHORT).show();
-                }
-            });
-
-            yftMeshRows.addView(moveRow,
-                new LinearLayout.LayoutParams(-1, dp(38)));
-        }
-
         int boneCount = renderer.getYftBoneCount();
 
-        for (int i = 0; i < boneCount; i++) {
-            final int boneIndex = i;
+        if (boneCount > 0) {
+            TextView boneTitle = text("BONES", 11, green);
+            yftMeshRows.addView(boneTitle,
+                new LinearLayout.LayoutParams(-1, dp(38)));
 
-            LinearLayout row = new LinearLayout(this);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setPadding(dp(2), 0, dp(2), 0);
+            Button deleteBone = button("DELETE SELECTED BONE");
+            deleteBone.setTextSize(10);
+            yftMeshRows.addView(deleteBone,
+                new LinearLayout.LayoutParams(-1, dp(42)));
 
-            CheckBox visible = new CheckBox(this);
-            visible.setButtonTintList(
-                android.content.res.ColorStateList.valueOf(green));
-            visible.setText(String.format(Locale.US, "%02d", i));
-            visible.setTextColor(Color.WHITE);
-            visible.setTextSize(11);
-            visible.setChecked(renderer.isYftBoneVisible(i));
-            visible.setEnabled(!renderer.isYftBoneDeleted(i));
-            visible.setOnCheckedChangeListener((buttonView, checked) -> {
-                if (renderer.setYftBoneVisible(boneIndex, checked)) {
+            deleteBone.setOnClickListener(v -> {
+                if (renderer.deleteSelectedYftBone()) {
                     refreshYftMeshPanel();
                     glView.requestRender();
-                }
-            });
-
-            String boneName = renderer.getYftBoneName(i);
-            String parentName = renderer.getYftBoneParentName(i);
-
-            Button select = button(boneName);
-            select.setTextSize(10);
-            select.setPadding(dp(2), 0, dp(2), 0);
-            select.setOnClickListener(v -> {
-                if (renderer.selectYftBone(boneIndex)) {
-                    hint.setText("Selected bone: " + boneName +
-                        "  |  Parent: " + parentName);
-                    refreshYftMeshPanel();
-                    glView.requestRender();
+                    hint.setText("Bone deleted for this viewer session only");
                 } else {
-                    Toast.makeText(this, "Bone is hidden or deleted.",
+                    Toast.makeText(this, "Select a visible bone first.",
                         Toast.LENGTH_SHORT).show();
                 }
             });
 
-            row.addView(visible,
-                new LinearLayout.LayoutParams(dp(58), dp(42)));
-            row.addView(select,
-                new LinearLayout.LayoutParams(0, dp(42), 1));
-            yftMeshRows.addView(row,
-                new LinearLayout.LayoutParams(-1, dp(42)));
+            TextView boneMoveLabel =
+                text("MOVE SELECTED BONE (STEP 0.05)", 9, green);
+            yftMeshRows.addView(boneMoveLabel,
+                new LinearLayout.LayoutParams(-1, dp(30)));
 
-            if (renderer.getSelectedYftBone() == i) {
-                row.setBackgroundColor(Color.rgb(35, 65, 75));
+            for (int axis = 0; axis < 3; axis++) {
+                final int axisIndex = axis;
+                String axisName = axis == 0 ? "X" : axis == 1 ? "Y" : "Z";
+
+                LinearLayout moveRow = new LinearLayout(this);
+                moveRow.setGravity(Gravity.CENTER_VERTICAL);
+                moveRow.setOrientation(LinearLayout.HORIZONTAL);
+
+                Button minus = button(axisName + " -");
+                minus.setTextSize(10);
+                moveRow.addView(minus,
+                    new LinearLayout.LayoutParams(0, dp(38), 1));
+
+                Button plus = button(axisName + " +");
+                plus.setTextSize(10);
+                moveRow.addView(plus,
+                    new LinearLayout.LayoutParams(0, dp(38), 1));
+
+                minus.setOnClickListener(v -> {
+                    float step = -0.05f;
+                    if (renderer.moveSelectedYftBone(
+                            axisIndex == 0 ? step : 0f,
+                            axisIndex == 1 ? step : 0f,
+                            axisIndex == 2 ? step : 0f)) {
+                        glView.requestRender();
+                        hint.setText("Bone moved " + axisName + " -0.05");
+                    } else {
+                        Toast.makeText(this, "Select a visible bone first.",
+                            Toast.LENGTH_SHORT).show();
+                    }
+                });
+
+                plus.setOnClickListener(v -> {
+                    float step = 0.05f;
+                    if (renderer.moveSelectedYftBone(
+                            axisIndex == 0 ? step : 0f,
+                            axisIndex == 1 ? step : 0f,
+                            axisIndex == 2 ? step : 0f)) {
+                        glView.requestRender();
+                        hint.setText("Bone moved " + axisName + " +0.05");
+                    } else {
+                        Toast.makeText(this, "Select a visible bone first.",
+                            Toast.LENGTH_SHORT).show();
+                    }
+                });
+
+                yftMeshRows.addView(moveRow,
+                    new LinearLayout.LayoutParams(-1, dp(38)));
             }
+
+            for (int i = 0; i < boneCount; i++) {
+                final int boneIndex = i;
+
+                LinearLayout row = new LinearLayout(this);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(dp(2), 0, dp(2), 0);
+
+                CheckBox visible = new CheckBox(this);
+                visible.setButtonTintList(
+                    android.content.res.ColorStateList.valueOf(green));
+                visible.setText(String.format(Locale.US, "%02d", i));
+                visible.setTextColor(Color.WHITE);
+                visible.setTextSize(11);
+                visible.setChecked(renderer.isYftBoneVisible(i));
+                visible.setEnabled(!renderer.isYftBoneDeleted(i));
+                visible.setOnCheckedChangeListener((buttonView, checked) -> {
+                    if (renderer.setYftBoneVisible(boneIndex, checked)) {
+                        refreshYftMeshPanel();
+                        glView.requestRender();
+                    }
+                });
+
+                String boneName = renderer.getYftBoneName(i);
+                String parentName = renderer.getYftBoneParentName(i);
+
+                Button select = button(boneName);
+                select.setTextSize(10);
+                select.setPadding(dp(2), 0, dp(2), 0);
+                select.setOnClickListener(v -> {
+                    if (renderer.selectYftBone(boneIndex)) {
+                        hint.setText("Selected bone: " + boneName +
+                            "  |  Parent: " + parentName);
+                        refreshYftMeshPanel();
+                        glView.requestRender();
+                    } else {
+                        Toast.makeText(this, "Bone is hidden or deleted.",
+                            Toast.LENGTH_SHORT).show();
+                    }
+                });
+
+                row.addView(visible,
+                    new LinearLayout.LayoutParams(dp(58), dp(42)));
+                row.addView(select,
+                    new LinearLayout.LayoutParams(0, dp(42), 1));
+                yftMeshRows.addView(row,
+                    new LinearLayout.LayoutParams(-1, dp(42)));
+
+                if (renderer.getSelectedYftBone() == i) {
+                    row.setBackgroundColor(Color.rgb(35, 65, 75));
+                }
+            }
+        } else {
+            TextView noBones = text(
+                "NO SKELETON / STATIC MODEL", 10, Color.LTGRAY);
+            yftMeshRows.addView(noBones,
+                new LinearLayout.LayoutParams(-1, dp(38)));
         }
     }
 
